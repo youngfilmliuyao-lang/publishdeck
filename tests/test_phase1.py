@@ -144,3 +144,108 @@ def test_translate_chunk_rejects_untranslated_chinese_for_thai() -> None:
     mapped = _translate_chunk([cue], [], "zh", "th", cfg, _FakeClient(), None)  # type: ignore[arg-type]
     assert mapped[1] == "ไม่มีถนนลาดยาง"
     assert calls == 2
+
+
+def test_validate_yt_copy_rejects_chinese_leak_below_divider() -> None:
+    source = YouTubeMetadata(
+        title="原标题",
+        description=(
+            "今天的故事來自2ch。\n\n"
+            "━━━━━━━━━━━━━━\n"
+            "**關於影片配樂 MUSIC**\n"
+            "這期影片的配樂來自 Epidemic Sound。\n"
+            "https://share.epidemicsound.com/uw3luf"
+        ),
+        tags=["怪談"],
+        hashtags=["#2ch"],
+    )
+    leaked_en = YouTubeMetadata(
+        title="2ch Horror Story",
+        description=(
+            "Today's story comes from 2ch.\n\n"
+            "━━━━━━━━━━━━━━\n"
+            "**關於影片配樂 MUSIC**\n"
+            "這期影片的配樂來自 Epidemic Sound。\n"
+            "https://share.epidemicsound.com/uw3luf"
+        ),
+        tags=["horror"],
+        hashtags=["#2ch"],
+    )
+    en_errs = validate_yt_copy(source, leaked_en, target_lang_code="en")
+    assert any("description" in e.lower() for e in en_errs)
+
+    leaked_ja = YouTubeMetadata(
+        title="2chの怖い話",
+        description=(
+            "今日の話は2chからです。\n\n"
+            "━━━━━━━━━━━━━━\n"
+            "**關於影片配樂 MUSIC**\n"
+            "這期影片的配樂來自 Epidemic Sound。\n"
+            "https://share.epidemicsound.com/uw3luf"
+        ),
+        tags=["怖い話"],
+        hashtags=["#2ch"],
+    )
+    ja_errs = validate_yt_copy(source, leaked_ja, target_lang_code="ja")
+    assert any("japanese description" in e.lower() for e in ja_errs)
+
+    clean_ja = YouTubeMetadata(
+        title="2chの怖い話",
+        description=(
+            "今日の話は2chからです。\n\n"
+            "━━━━━━━━━━━━━━\n"
+            "**使用楽曲 MUSIC**\n"
+            "この動画のBGMは Epidemic Sound を使用しています。\n"
+            "https://share.epidemicsound.com/uw3luf"
+        ),
+        tags=["怖い話"],
+        hashtags=["#2ch"],
+    )
+    assert validate_yt_copy(source, clean_ja, target_lang_code="ja") == []
+
+
+def test_translate_yt_copy_splits_sections_on_divider_leak_and_fixes_apostrophe() -> None:
+    from yt_autodub.config import LanguageConfig
+    from yt_autodub.yt_copy_translator import translate_yt_copy
+
+    class _FakeClient:
+        def chat_json(self, system_prompt: str, user_prompt: str, **kw):
+            if '{"text": "..."}' in system_prompt:
+                if "Epidemic Sound" in user_prompt:
+                    return {
+                        "text": "**ABOUT THE MUSIC**\nThis video's music is from Epidemic Sound.\nhttps://share.epidemicsound.com/uw3luf"
+                    }
+                return {"text": "Today´s story comes from 2ch."}
+            return {
+                "title": "Today´s 2ch Story",
+                "description": (
+                    "Today´s story comes from 2ch.\n\n"
+                    "━━━━━━━━━━━━━━\n"
+                    "**關於影片配樂 MUSIC**\n"
+                    "這期影片的配樂來自 Epidemic Sound。\n"
+                    "https://share.epidemicsound.com/uw3luf"
+                ),
+                "tags": ["2ch", "horror"],
+                "hashtags": ["#2ch"],
+            }
+
+    source = YouTubeMetadata(
+        title="今天的故事",
+        description=(
+            "今天的故事來自2ch。\n\n"
+            "━━━━━━━━━━━━━━\n"
+            "**關於影片配樂 MUSIC**\n"
+            "這期影片的配樂來自 Epidemic Sound。\n"
+            "https://share.epidemicsound.com/uw3luf"
+        ),
+        tags=["怪談"],
+        hashtags=["#2ch"],
+    )
+    cfg = LanguageConfig(name="English", voice_rtx_lang="english", youtube_code="en")
+    out = translate_yt_copy(source, "zh", "en", cfg, _FakeClient())  # type: ignore[arg-type]
+    assert "\u00b4" not in out.title
+    assert "\u00b4" not in out.description
+    assert "Today's" in out.title
+    assert "ABOUT THE MUSIC" in out.description
+    assert "━━━━━━━━━━━━━━" in out.description
+    assert "https://share.epidemicsound.com/uw3luf" in out.description

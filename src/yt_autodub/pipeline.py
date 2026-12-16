@@ -616,3 +616,68 @@ def remix_episode_audio(
         "skipped": skipped,
         "review_board": str(board_path),
     }
+
+
+def retranslate_episode_metadata(
+    episode_dir: str | Path,
+    source_lang: str,
+    targets: list[str],
+    settings: Settings,
+    langs: dict[str, LanguageConfig],
+    on_progress: Callable[[str, str], None] | None = None,
+) -> dict[str, Any]:
+    def _emit(stage: str, msg: str) -> None:
+        if on_progress:
+            on_progress(stage, msg)
+
+    out = Path(episode_dir)
+    inputs_dir = out / "inputs"
+    meta_path = inputs_dir / "source_meta.json"
+    if not meta_path.exists():
+        raise FileNotFoundError("缺少原始文案 inputs/source_meta.json，无法重翻文案。")
+
+    source_meta = load_yt_metadata(meta_path)
+    glossary_path = inputs_dir / "glossary.json"
+    glossary_obj = load_glossary(glossary_path) if glossary_path.exists() else None
+
+    target_list = [c for c in targets if c in langs and c != source_lang]
+    if not target_list:
+        existing = [
+            d.name
+            for d in sorted(out.iterdir())
+            if d.is_dir() and d.name != "inputs" and d.name in langs and d.name != source_lang
+        ]
+        target_list = existing or [c for c in langs.keys() if c != source_lang]
+
+    retranslated: list[str] = []
+    with create_llm_client(settings) as client:
+        try:
+            for code in target_list:
+                _emit("metadata", f"Retranslating YouTube metadata for [{code}]")
+                lang_dir = out / code
+                lang_dir.mkdir(parents=True, exist_ok=True)
+                translated = translate_yt_copy(
+                    source=source_meta,
+                    source_lang=source_lang,
+                    target_lang_code=code,
+                    target_cfg=langs[code],
+                    client=client,
+                    glossary=glossary_obj,
+                )
+                (lang_dir / f"meta_yt_{code}.json").write_text(
+                    translated.model_dump_json(indent=2),
+                    encoding="utf-8",
+                )
+                retranslated.append(code)
+        finally:
+            try:
+                client.unload()
+            except Exception:
+                pass
+
+    _emit("review_board", "Rebuilding HTML review board")
+    board_path = build_review_board(out, source_meta_path=meta_path)
+    return {
+        "retranslated": retranslated,
+        "review_board": str(board_path),
+    }

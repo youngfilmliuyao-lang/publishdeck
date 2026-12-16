@@ -27,6 +27,7 @@ from yt_autodub.pipeline import (
     generate_episode_thumbnails,
     inspect_episode_language_status,
     remix_episode_audio,
+    retranslate_episode_metadata,
 )
 from yt_autodub.resolve_bridge import (
     export_current_timeline_to_episode,
@@ -193,6 +194,13 @@ class SeparateVocalsRequest(BaseModel):
 class RemixAudioRequest(BaseModel):
     channel_folder: str
     episode_folder: str
+    targets: list[str] = Field(default_factory=list)
+
+
+class RetranslateMetaRequest(BaseModel):
+    channel_folder: str
+    episode_folder: str
+    source_lang: str = "zh"
     targets: list[str] = Field(default_factory=list)
 
 
@@ -966,6 +974,39 @@ def create_app(
             body.episode_folder,
             settings.paths.output_root,
             task_type="thumbnails",
+            targets=targets,
+            fn=_task,
+            source_lang=body.source_lang,
+            submitted_by=client_host,
+        )
+        return rec.model_dump()
+
+    @app.post("/api/episodes/retranslate-meta", status_code=202)
+    def api_retranslate_meta(request: Request, body: RetranslateMetaRequest) -> dict[str, Any]:
+        settings = load_settings(s_path)
+        langs = load_languages(l_path).languages
+        ep_dir = resolve_episode_dir(settings.paths.output_root, body.channel_folder, body.episode_folder)
+        targets = list(body.targets)
+        if not targets:
+            existing = [c for c in inspect_episode_language_status(ep_dir).keys() if c != body.source_lang and c in langs]
+            targets = existing or [c for c in langs.keys() if c != body.source_lang]
+
+        def _task(cur_settings, cur_langs, on_progress):
+            retranslate_episode_metadata(
+                episode_dir=ep_dir,
+                source_lang=body.source_lang,
+                targets=targets,
+                settings=cur_settings,
+                langs=cur_langs,
+                on_progress=on_progress,
+            )
+
+        client_host = request.client.host if request.client else "lan"
+        rec = jm.submit_task(
+            body.channel_folder,
+            body.episode_folder,
+            settings.paths.output_root,
+            task_type="retranslate_meta",
             targets=targets,
             fn=_task,
             source_lang=body.source_lang,

@@ -296,6 +296,7 @@
           <button class="btn" onclick="runEpisodeJob()">提交到 RTX 4090 队列开始制作</button>
           <button class="btn secondary" id="btn-st-gen-thumb" onclick="generateThumbnailsFromStudio()">🎨 仅生成/补跑多语种封面</button>
           <button class="btn secondary" id="btn-st-remix" onclick="remixAudioFromStudio()">🎛️ 补合成配音与音乐音效</button>
+          <button class="btn secondary" id="btn-st-remeta" onclick="retranslateMetaFromStudio()">📝 重翻多语种文案</button>
           <span id="run-msg" class="muted"></span>
         </div>
       </div>
@@ -332,6 +333,7 @@
               </select>
               <button class="btn" id="btn-lib-gen-thumb" style="padding:6px 12px;font-size:12px;" onclick="generateThumbnailsFromLibrary()">🎨 生成/重做封面</button>
               <button class="btn secondary" id="btn-lib-remix" style="padding:6px 12px;font-size:12px;" onclick="remixAudioFromLibrary()">🎛️ 补合成混音</button>
+              <button class="btn secondary" id="btn-lib-remeta" style="padding:6px 12px;font-size:12px;" onclick="retranslateMetaFromLibrary()">📝 重翻文案</button>
               <span id="lib-action-msg" class="muted"></span>
             </div>
           </div>
@@ -919,6 +921,31 @@
       }
     }
 
+    async function retranslateMetaFromStudio() {
+      if (!currentEp.episode_folder) await prepareEpisode();
+      const targets = Array.from(document.querySelectorAll('input[name="tgt"]:checked')).map(x => x.value);
+      const btn = document.getElementById('btn-st-remeta');
+      const msg = document.getElementById('run-msg');
+      btn.disabled = true;
+      msg.textContent = '正在加入重翻文案队列...';
+      try {
+        const res = await fetch('/api/episodes/retranslate-meta', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({
+            ...currentEp,
+            source_lang: document.getElementById('st-source').value,
+            targets,
+          })
+        });
+        if (!res.ok) { msg.textContent = '入队失败: ' + await res.text(); return; }
+        const d = await res.json();
+        msg.textContent = '✓ 重翻文案已入队: ' + d.job_id;
+        showTab('jobs', document.querySelectorAll('.tab-btn')[1]);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
     function onJobLogToggle(jobId, el) {
       if (el.open) openJobLogs.add(jobId);
       else openJobLogs.delete(jobId);
@@ -936,6 +963,7 @@
         separate_vocals: '人声/背景分离',
         thumbnails: '补跑封面',
         remix_audio: '补合成混音',
+        retranslate_meta: '重翻文案',
       };
       document.getElementById('jobs-list').innerHTML = jobs.map(j => {
         const isOpen = openJobLogs.has(j.job_id) ? 'open' : '';
@@ -1010,6 +1038,28 @@
         if (!res.ok) { msg.textContent = '入队失败: ' + await res.text(); return; }
         const d = await res.json();
         msg.textContent = '✓ 混音已入队: ' + d.job_id;
+        showTab('jobs', document.querySelectorAll('.tab-btn')[1]);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function retranslateMetaFromLibrary() {
+      if (!currentLibEp) { alert('请先在左侧选择一期节目'); return; }
+      const scope = document.getElementById('lib-thumb-scope').value;
+      const targets = scope === 'selected' ? [document.getElementById('imp-lang').value] : [];
+      const btn = document.getElementById('btn-lib-remeta');
+      const msg = document.getElementById('lib-action-msg');
+      btn.disabled = true;
+      msg.textContent = '正在加入重翻文案队列...';
+      try {
+        const res = await fetch('/api/episodes/retranslate-meta', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({ ...currentLibEp, targets })
+        });
+        if (!res.ok) { msg.textContent = '入队失败: ' + await res.text(); return; }
+        const d = await res.json();
+        msg.textContent = '✓ 重翻文案已入队: ' + d.job_id;
         showTab('jobs', document.querySelectorAll('.tab-btn')[1]);
       } finally {
         btn.disabled = false;
