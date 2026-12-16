@@ -121,3 +121,26 @@ def test_translate_yt_copy_normalizes_string_tags() -> None:
     out = translate_yt_copy(source, "zh", "en", cfg, _FakeClient())  # type: ignore[arg-type]
     assert out.tags == ["tag one", "tag two", "tag three"]
     assert out.hashtags == ["#a", "#b"]
+
+
+def test_translate_chunk_rejects_untranslated_chinese_for_thai() -> None:
+    import srt as srt_lib
+    from datetime import timedelta
+    from yt_autodub.config import LanguageConfig
+    from yt_autodub.srt_translator import _translate_chunk
+
+    calls = 0
+
+    class _FakeClient:
+        def chat_json(self, **kw):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return {"items": [{"id": 1, "text": "沒有柏油路"}]}
+            return {"items": [{"id": 1, "text": "ไม่มีถนนลาดยาง"}]}
+
+    cue = srt_lib.Subtitle(index=1, start=timedelta(seconds=0), end=timedelta(seconds=2), content="沒有柏油路")
+    cfg = LanguageConfig(name="Thai", voice_rtx_lang="Thai", youtube_code="th", tts_engine="omnivoice")
+    mapped = _translate_chunk([cue], [], "zh", "th", cfg, _FakeClient(), None)  # type: ignore[arg-type]
+    assert mapped[1] == "ไม่มีถนนลาดยาง"
+    assert calls == 2

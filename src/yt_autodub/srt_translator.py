@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -10,6 +11,9 @@ import srt
 from yt_autodub.config import Glossary, LanguageConfig
 from yt_autodub.ollama_client import OllamaClient
 from yt_autodub.tts_text_norm import normalize_tts_numbers
+
+_CJK_LANGS = {"zh", "ja"}
+_HAN_RE = re.compile(r"[\u4e00-\u9fff]")
 
 
 @dataclass
@@ -69,6 +73,11 @@ def _translate_chunk(
     expected_ids = [c.index for c in cues]
     glossary_block = _build_glossary_block(glossary, target_lang_code)
 
+    non_cjk_rule = (
+        f"5. Translate EVERY word into {target_cfg.name}; NEVER echo back or leave untranslated Chinese characters.\n"
+        if target_lang_code not in _CJK_LANGS
+        else ""
+    )
     system_prompt = (
         f"You are a professional YouTube subtitle & dubbing script translator from {source_lang} to {target_cfg.name}.\n"
         f"Style guidance: {target_cfg.style_hint}\n"
@@ -78,7 +87,8 @@ def _translate_chunk(
         "2. Keep each translation natural, spoken-style, and concise enough to be spoken within `duration_sec` "
         f"(and never exceeding ~{target_cfg.max_line_sec} seconds of speech).\n"
         "3. Do NOT merge, split, skip, or renumber IDs.\n"
-        '4. Output ONLY a JSON object with schema: {"items": [{"id": <int>, "text": "<translated>"}]}.'
+        '4. Output ONLY a JSON object with schema: {"items": [{"id": <int>, "text": "<translated>"}]}.\n'
+        f"{non_cjk_rule}"
     ).strip()
 
     payload = {
@@ -103,6 +113,8 @@ def _translate_chunk(
                     cid = int(item["id"])
                     txt = str(item["text"]).strip()
                     if txt:
+                        if target_lang_code not in _CJK_LANGS and _HAN_RE.search(txt):
+                            continue
                         mapped[cid] = txt
 
     # Attempt 0: full chunk
@@ -138,7 +150,8 @@ def _translate_chunk(
         single_sys = (
             f"Translate this single subtitle line from {source_lang} to {target_cfg.name}.\n"
             f"Style: {target_cfg.style_hint}\n"
-            'Output ONLY JSON: {"text": "<translated>"}.'
+            + (f"Translate ALL Chinese characters into {target_cfg.name}.\n" if target_lang_code not in _CJK_LANGS else "")
+            + 'Output ONLY JSON: {"text": "<translated>"}.'
         )
         for cid in missing:
             c = cue_by_id[cid]
@@ -148,7 +161,7 @@ def _translate_chunk(
                 temperature=0.25,
             )
             txt = str(res.get("text", "")).strip()
-            if txt:
+            if txt and (target_lang_code in _CJK_LANGS or not _HAN_RE.search(txt)):
                 mapped[cid] = txt
 
     still_missing = [cid for cid in expected_ids if cid not in mapped]

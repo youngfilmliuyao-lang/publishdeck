@@ -69,7 +69,7 @@ def main() -> None:
             cache[key] = model.create_voice_clone_prompt(
                 ref_audio=(torch.from_numpy(a), s),
                 ref_text=ref,
-                preprocess_prompt=False,
+                preprocess_prompt=True,
             )
         code = lang_code or lang[:2].lower()
         w = model.generate(text=text, language=code, voice_clone_prompt=cache[key], speed=speed, num_step=32)[0]
