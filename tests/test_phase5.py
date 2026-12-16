@@ -473,39 +473,6 @@ def test_web_thumbnail_config_and_standalone_generate(tmp_path: Path, monkeypatc
     assert r_gen.status_code == 202
     assert r_gen.json()["task_type"] == "thumbnails"
     jid = r_gen.json()["job_id"]
-
-
-def test_tts_number_normalization_and_dubber(tmp_path: Path) -> None:
-    from yt_autodub.tts_text_norm import normalize_tts_numbers
-
-    assert normalize_tts_numbers("Nhóm thiếu niên 15, 16 tuổi.", "vi") == "Nhóm thiếu niên mười lăm, mười sáu tuổi."
-    assert normalize_tts_numbers("20 năm trước", "vi") == "hai mươi năm trước"
-    assert normalize_tts_numbers("21 và 105 và 2026", "vi") == "hai mươi mốt và một trăm lẻ năm và hai nghìn không trăm hai mươi sáu"
-    assert normalize_tts_numbers("50%", "vi") == "năm mươi phần trăm"
-    assert normalize_tts_numbers("11 và 20", "th") == "สิบเอ็ด và ยี่สิบ"
-    assert normalize_tts_numbers("2026", "en") == "two thousand twenty six"
-
-    settings = load_settings("config/settings.yaml")
-    langs = load_languages("config/languages.yaml").languages
-    vi_cfg = langs["vi"]
-    seg_file = tmp_path / "segs_vi.json"
-    seg_file.write_text(
-        json.dumps([{"id": 1, "start_sec": 0.0, "end_sec": 2.0, "duration_sec": 2.0, "subtitle_text": "Năm 15 tuổi", "tts_text": "Năm 15 tuổi"}]),
-        encoding="utf-8",
-    )
-    seen_texts: list[str] = []
-
-    class _FakeWorker:
-        def start(self) -> None: pass
-        def stop(self) -> None: pass
-        def synthesize(self, **kwargs) -> Path:
-            seen_texts.append(kwargs["text"])
-            p = tmp_path / "raw.wav"
-            sf.write(str(p), (0.2 * np.sin(2 * np.pi * 440 * np.arange(24000) / 24000)).astype(np.float32), 24000)
-            return p
-
-    dub_language_segments(seg_file, "vi", vi_cfg, settings, 2.0, tmp_path / "out", worker=_FakeWorker(), scratch_dir=tmp_path / "sc")  # type: ignore[arg-type]
-    assert seen_texts == ["Năm mười lăm tuổi"]
     for _ in range(30):
         j = client.get(f"/api/jobs/{jid}").json()
         if j["status"] == "completed":
@@ -611,3 +578,36 @@ def test_runtime_paths_and_vocal_separator_api(tmp_path: Path, monkeypatch: pyte
         time.sleep(0.05)
     assert j2["status"] == "completed"
     assert (out_root / "Ch" / "Ep1" / "en" / "final_mix_en.wav").exists()
+
+
+def test_tts_number_normalization_and_dubber(tmp_path: Path) -> None:
+    from yt_autodub.tts_text_norm import normalize_tts_numbers
+
+    assert normalize_tts_numbers("Nhóm thiếu niên 15, 16 tuổi.", "vi") == "Nhóm thiếu niên mười lăm, mười sáu tuổi."
+    assert normalize_tts_numbers("20 năm trước", "vi") == "hai mươi năm trước"
+    assert normalize_tts_numbers("21 và 105 và 2026", "vi") == "hai mươi mốt và một trăm lẻ năm và hai nghìn không trăm hai mươi sáu"
+    assert normalize_tts_numbers("50%", "vi") == "năm mươi phần trăm"
+    assert normalize_tts_numbers("11 và 20", "th") == "สิบเอ็ด và ยี่สิบ"
+    assert normalize_tts_numbers("2026", "en") == "two thousand twenty six"
+
+    settings = load_settings("config/settings.yaml")
+    langs = load_languages("config/languages.yaml").languages
+    vi_cfg = langs["vi"]
+    seg_file = tmp_path / "segs_vi.json"
+    seg_file.write_text(
+        json.dumps([{"id": 1, "start_sec": 0.0, "end_sec": 2.0, "duration_sec": 2.0, "subtitle_text": "Năm 15 tuổi", "tts_text": "Năm 15 tuổi"}]),
+        encoding="utf-8",
+    )
+    seen_texts: list[str] = []
+
+    class _FakeWorker:
+        def start(self) -> None: pass
+        def stop(self) -> None: pass
+        def synthesize(self, **kwargs) -> Path:
+            seen_texts.append(kwargs["text"])
+            p = tmp_path / "raw.wav"
+            sf.write(str(p), (0.2 * np.sin(2 * np.pi * 440 * np.arange(24000) / 24000)).astype(np.float32), 24000)
+            return p
+
+    dub_language_segments(seg_file, "vi", vi_cfg, settings, 2.0, tmp_path / "out", worker=_FakeWorker(), scratch_dir=tmp_path / "sc")  # type: ignore[arg-type]
+    assert seen_texts == ["Năm mười lăm tuổi"]
