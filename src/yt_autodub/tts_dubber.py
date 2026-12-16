@@ -12,6 +12,7 @@ import soundfile as sf
 from yt_autodub.config import LanguageConfig, Settings, resolve_runtime_paths
 from yt_autodub.ollama_client import OllamaClient
 from yt_autodub.srt_translator import apply_pronunciation_map
+from yt_autodub.tts_text_norm import normalize_tts_numbers
 
 _TARGET_SR = 48000
 _NO_WINDOW = {"creationflags": 0x08000000} if os.name == "nt" else {}
@@ -304,7 +305,7 @@ def dub_language_segments(
     seg_dir.mkdir(parents=True, exist_ok=True)
 
     own_worker = worker is None
-    active_worker = worker or VoiceRTXWorker(settings.voice_rtx.root, engine=lang_cfg.tts_engine)
+    active_worker = worker or VoiceRTXWorker(settings.voice_rtx.root, engine=lang_cfg.tts_engine, settings=settings)
 
     results: list[dict[str, Any]] = []
     overtime_queue: list[dict[str, Any]] = []
@@ -313,10 +314,11 @@ def dub_language_segments(
         active_worker.start()
         for seg, slot_sec in zip(segments, slots, strict=True):
             sid = int(seg["id"])
+            seg_tts = normalize_tts_numbers(seg["tts_text"], lang_code)
             raw_wav = active_worker.synthesize(
                 voice=lang_cfg.voice,
                 lang=lang_cfg.voice_rtx_lang,
-                text=seg["tts_text"],
+                text=seg_tts,
                 mode=lang_cfg.tts_mode,
                 speed=lang_cfg.default_speed,
                 label=f"{lang_code}_{sid:04d}",
@@ -334,10 +336,11 @@ def dub_language_segments(
                     raw2 = active_worker.synthesize(
                         voice=lang_cfg.voice,
                         lang=lang_cfg.voice_rtx_lang,
-                        text=seg["tts_text"],
+                        text=seg_tts,
                         mode=lang_cfg.tts_mode,
                         speed=speed_applied,
                         label=f"{lang_code}_{sid:04d}_spd",
+                        lang_code=lang_code,
                     )
                     actual_dur = trim_silence(raw2, trimmed_wav)
                 else:
@@ -386,7 +389,10 @@ def dub_language_segments(
                     if sid not in condensed_map:
                         continue
                     new_sub = condensed_map[sid]
-                    new_tts = apply_pronunciation_map(new_sub, lang_cfg.pronunciation_map)
+                    new_tts = normalize_tts_numbers(
+                        apply_pronunciation_map(new_sub, lang_cfg.pronunciation_map),
+                        lang_code,
+                    )
                     item["subtitle_text"] = new_sub
                     item["tts_text"] = new_tts
                     item["condensed"] = True
@@ -398,6 +404,7 @@ def dub_language_segments(
                         mode=lang_cfg.tts_mode,
                         speed=lang_cfg.default_speed,
                         label=f"{lang_code}_{sid:04d}_cond",
+                        lang_code=lang_code,
                     )
                     trimmed_wav = seg_dir / f"seg_{sid:04d}_cond_trim.wav"
                     actual_dur = trim_silence(raw_wav, trimmed_wav)
@@ -493,7 +500,7 @@ def dub_multi_language(
         codes = grouped.get(engine, [])
         if not codes:
             continue
-        with VoiceRTXWorker(settings.voice_rtx.root, engine=engine) as worker:
+        with VoiceRTXWorker(settings.voice_rtx.root, engine=engine, settings=settings) as worker:
             for code in codes:
                 lang_out = Path(out_dir) / code
                 outputs[code] = dub_language_segments(

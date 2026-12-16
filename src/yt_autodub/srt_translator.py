@@ -9,6 +9,7 @@ import srt
 
 from yt_autodub.config import Glossary, LanguageConfig
 from yt_autodub.ollama_client import OllamaClient
+from yt_autodub.tts_text_norm import normalize_tts_numbers
 
 
 @dataclass
@@ -196,7 +197,10 @@ def translate_srt_file(
 
         for cue in chunk:
             sub_text = translated_map[cue.index]
-            tts_text = apply_pronunciation_map(sub_text, target_cfg.pronunciation_map)
+            tts_text = normalize_tts_numbers(
+                apply_pronunciation_map(sub_text, target_cfg.pronunciation_map),
+                target_lang_code,
+            )
             translated_cues.append(
                 srt.Subtitle(
                     index=cue.index,
