@@ -277,7 +277,10 @@ def build_review_board(
 </head>
 <body>
   <div class="topbar">
-    <div><strong>PublishDeck Review Board</strong> · Languages: {len(lang_codes)} · QA Passed: {qa_pass_count}/{len(lang_codes)}</div>
+    <div style="display:flex;align-items:center;gap:8px;">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="24" height="24" style="flex:none;"><circle cx="50" cy="50" r="50" fill="#11110F"/><g transform="translate(0,13)"><path d="M47 -3 L49 2 L54 3.5 L49 5 L47 10 L45 5 L40 3.5 L45 2 Z" fill="#FFFFFF"/><path d="M26 52 C18 30 32 14 50 14 C68 14 82 30 74 52 Q50 58 26 52 Z" fill="#FFFFFF"/><circle cx="50" cy="35" r="14" fill="#11110F"/><circle cx="50" cy="35" r="7.5" fill="#FFFFFF"/><circle cx="52" cy="36" r="3.4" fill="#11110F"/><rect x="22" y="62" width="16" height="16" rx="4" transform="rotate(-7 30 70)" fill="#FFFFFF"/><rect x="42" y="62" width="16" height="16" rx="4" fill="#FFFFFF"/><rect x="62" y="62" width="16" height="16" rx="4" transform="rotate(7 70 70)" fill="#FFFFFF"/></g></svg>
+      <strong>PublishDeck Review Board</strong> · Languages: {len(lang_codes)} · QA Passed: {qa_pass_count}/{len(lang_codes)}
+    </div>
     <div>Publish Command: <code id="pub-cmd">yt-autodub yt-push . --video-id &lt;VIDEO_ID&gt; --targets {','.join(lang_codes)}</code></div>
   </div>
   {source_card_html}{''.join(cards_html)}

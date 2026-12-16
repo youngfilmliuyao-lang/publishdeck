@@ -273,6 +273,10 @@ def create_app(
     def index() -> HTMLResponse:
         return HTMLResponse((_STATIC_DIR / "index.html").read_text(encoding="utf-8"))
 
+    @app.get("/favicon.svg")
+    def favicon_svg() -> FileResponse:
+        return FileResponse(path=str(_STATIC_DIR / "favicon.svg"), media_type="image/svg+xml")
+
     @app.get("/api/config")
     def get_config() -> dict[str, Any]:
         settings = load_settings(s_path)

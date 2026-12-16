@@ -14,6 +14,7 @@ DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 OutputDir=..\dist
 OutputBaseFilename=PublishDeck-Setup-{#MyAppVersion}
+SetupIconFile=publishdeck.ico
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -35,11 +36,12 @@ Source: "..\config\glossary.example.json"; DestDir: "{app}\config"; Flags: ignor
 Source: "..\config\thumbnail_template.example.yaml"; DestDir: "{app}\config"; Flags: ignoreversion
 Source: "..\launcher\*"; DestDir: "{app}\launcher"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\installer\configure_install.ps1"; DestDir: "{app}\installer"; Flags: ignoreversion
+Source: "..\installer\publishdeck.ico"; DestDir: "{app}\installer"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\PublishDeck"; Filename: "{app}\launcher\start_publishdeck.bat"
-Name: "{group}\Setup AI Models"; Filename: "{app}\launcher\setup_models.bat"
-Name: "{autodesktop}\PublishDeck"; Filename: "{app}\launcher\start_publishdeck.bat"; Tasks: desktopicon
+Name: "{group}\PublishDeck"; Filename: "{app}\launcher\start_publishdeck.bat"; IconFilename: "{app}\installer\publishdeck.ico"
+Name: "{group}\Setup AI Models"; Filename: "{app}\launcher\setup_models.bat"; IconFilename: "{app}\installer\publishdeck.ico"
+Name: "{autodesktop}\PublishDeck"; Filename: "{app}\launcher\start_publishdeck.bat"; IconFilename: "{app}\installer\publishdeck.ico"; Tasks: desktopicon
 
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\installer\configure_install.ps1"" -InstallDir ""{app}"" -ModelsRoot ""{code:GetModelsRoot}"""; Flags: runhidden waituntilterminated
