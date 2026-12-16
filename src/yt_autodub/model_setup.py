@@ -73,7 +73,7 @@ def setup_models(
             _run(["uv", "venv", str(sep_env), "--python", "3.12"])
         log("[3/4] Installing PyTorch CUDA 12.8 + audio-separator (BS-RoFormer)...")
         _run(["uv", "pip", "install", "--python", str(sep_py), "--link-mode=copy", "torch==2.8.0", "torchaudio==2.8.0", "--index-url", "https://download.pytorch.org/whl/cu128"])
-        _run(["uv", "pip", "install", "--python", str(sep_py), "--link-mode=copy", "audio-separator", "onnxruntime"])
+        _run(["uv", "pip", "install", "--python", str(sep_py), "--link-mode=copy", "audio-separator", "audioread", "onnxruntime"])
         sep_dir = root / "separator"
         sep_dir.mkdir(parents=True, exist_ok=True)
         log("[3/4] Pre-downloading BS-RoFormer model...")

@@ -6,8 +6,7 @@
     <path d="M44 15 Q42 11 45 8" fill="none" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round"/>
     <path d="M26 52 C18 30 32 14 50 14 C68 14 82 30 74 52 Q50 58 26 52 Z" fill="#FFFFFF"/>
     <circle cx="50" cy="35" r="14" fill="#11110F"/>
-    <circle cx="50" cy="35" r="7.5" fill="#FFFFFF"/>
-    <circle cx="52" cy="36" r="3.4" fill="#11110F"/>
+    <path d="M45 29.5 Q45 27.5 47 28.5 L56.6 33.7 Q58.8 35 56.6 36.3 L47 41.5 Q45 42.5 45 40.5 Z" fill="#FFFFFF"/>
     <rect x="22" y="62" width="16" height="16" rx="4" transform="rotate(-7 30 70)" fill="#FFFFFF"/>
     <rect x="42" y="62" width="16" height="16" rx="4" fill="#FFFFFF"/>
     <rect x="62" y="62" width="16" height="16" rx="4" transform="rotate(7 70 70)" fill="#FFFFFF"/>
