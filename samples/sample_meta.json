@@ -1,0 +1,17 @@
+{
+  "title": "用 RTX 4090 本地跑 Ollama + VoiceRTX！全自动多语言 YouTube 配音与字幕工作流",
+  "description": "今天带大家从京都站出发，沿着鴨川散步，顺便分享我如何用本地 RTX 4090 自动化完成 YouTube 多语言翻译、配音与字幕重建！\n\n章节目录：\n00:00 东京坐新干线出发去京都\n01:15 鴨川散步与本地工作流思路\n03:40 VoiceRTX 配音与新字幕强制对齐\n\n本次使用的设备与开源工具清单：\nhttps://example.com/gear\n",
+  "tags": [
+    "RTX 4090",
+    "Ollama",
+    "YouTube 多语言配音",
+    "VoiceRTX",
+    "DaVinci Resolve",
+    "AI 字幕翻译"
+  ],
+  "hashtags": [
+    "#RTX4090",
+    "#Ollama",
+    "#YouTubeAutomation"
+  ]
+}

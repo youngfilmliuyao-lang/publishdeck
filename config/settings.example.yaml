@@ -1,0 +1,45 @@
+ollama:
+  base_url: http://127.0.0.1:11434
+  model: qwen3.5:27b
+  fallback_model: gemma4:26b
+  num_ctx: 8192
+  temperature: 0.15
+  think: false
+  timeout_sec: 300
+  keep_alive_after_task: 0
+llm:
+  provider: gemini
+  base_url: https://generativelanguage.googleapis.com/v1beta/openai
+  model: gemini-3.1-flash-lite
+  temperature: 0.15
+  num_ctx: 8192
+  think: false
+  timeout_sec: 300
+  keep_alive_after_task: 0
+  secrets_path: config/llm_secrets.json
+voice_rtx:
+  root: D:\VoiceRTX
+  default_voice: ruina
+models:
+  models_root: D:\PublishDeckModels
+  voices_dir: ""
+  separator_model: model_bs_roformer_ep_317_sdr_12.9755.ckpt
+srt:
+  chunk_size: 80
+  context_window: 3
+paths:
+  projects_dir: projects
+  output_root: projects
+  cache_root: D:\PublishDeckCache
+  ollama_models_dir: D:\OllamaModels
+  torch_cache_dir: D:\PublishDeckCache\torch
+youtube:
+  client_secret_path: config/youtube_client_secret.json
+  token_path: config/youtube_token.json
+  tokens_dir: config/youtube_tokens
+  default_category_id: '22'
+  default_privacy: private
+thumbnail:
+  mode: auto
+  gemini_image_model: gemini-3.1-flash-image-preview
+  image_size: 1K

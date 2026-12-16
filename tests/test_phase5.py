@@ -1,0 +1,544 @@
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+import soundfile as sf
+from fastapi.testclient import TestClient
+
+from yt_autodub.audio_mixer import mix_audio_tracks, probe_duration
+from yt_autodub.config import (
+    YouTubeConfig,
+    load_languages,
+    load_settings,
+    resolve_episode_dir,
+    sanitize_segment,
+    save_settings,
+)
+from yt_autodub.job_manager import JobManager, scan_channels
+from yt_autodub.resolve_bridge import export_current_timeline_to_episode, inspect_current_timeline
+from yt_autodub.tts_dubber import dub_language_segments
+from yt_autodub.web_app import create_app
+from yt_autodub.youtube_sync import create_local_channel, sync_channel_episodes
+
+
+def test_sanitize_and_scan_ignores_recycle(tmp_path: Path) -> None:
+    assert sanitize_segment("科技频道:EP01?") == "科技频道_EP01_"
+    ep = resolve_episode_dir(tmp_path, "科技频道", "EP001 京都")
+    assert ep == (tmp_path / "科技频道" / "EP001 京都").resolve()
+    with pytest.raises(ValueError):
+        sanitize_segment("..")
+
+    (tmp_path / "#recycle" / "EP01").mkdir(parents=True)
+    (tmp_path / ".hidden" / "EP01").mkdir(parents=True)
+    (tmp_path / "RealChannel" / "EP01" / "en").mkdir(parents=True)
+    (tmp_path / "RealChannel" / "EP01" / "en" / "final_en.mp4").write_bytes(b"mp4")
+
+    channels = scan_channels(tmp_path)
+    assert [c["channel"] for c in channels] == ["RealChannel"]
+
+
+def test_mix_with_me_wav_and_scratch_dir(tmp_path: Path) -> None:
+    sr = 48000
+    t = np.arange(sr * 2) / sr
+    dub = tmp_path / "dub.wav"
+    me = tmp_path / "stem_me.wav"
+    sf.write(str(dub), (0.2 * np.sin(2 * np.pi * 440 * t)).astype(np.float32), sr)
+    sf.write(str(me), (0.1 * np.sin(2 * np.pi * 220 * t)).astype(np.float32), sr)
+
+    out_mix = mix_audio_tracks(dub, tmp_path / "mix.wav", master_duration=2.0, me_wav=me)
+    assert abs(probe_duration(out_mix) - 2.0) < 0.05
+
+    settings = load_settings("config/settings.yaml")
+    langs = load_languages("config/languages.yaml")
+    seg_file = tmp_path / "segs.json"
+    seg_file.write_text(
+        json.dumps([{"id": 1, "start_sec": 0.0, "end_sec": 1.5, "duration_sec": 1.5, "subtitle_text": "hi", "tts_text": "hi"}]),
+        encoding="utf-8",
+    )
+
+    class _FakeWorker:
+        def start(self) -> None: pass
+        def stop(self) -> None: pass
+        def synthesize(self, **kwargs) -> Path:
+            p = tmp_path / "raw.wav"
+            sf.write(str(p), (0.2 * np.sin(2 * np.pi * 440 * np.arange(24000) / 24000)).astype(np.float32), 24000)
+            return p
+
+    scratch = tmp_path / "local_cache"
+    out_ep = tmp_path / "nas_ep" / "en"
+    dub_wav, _ = dub_language_segments(seg_file, "en", langs.languages["en"], settings, 2.0, out_ep, worker=_FakeWorker(), scratch_dir=scratch)  # type: ignore[arg-type]
+    assert dub_wav.exists()
+    assert (scratch / "en").exists()
+    assert not (out_ep / "segs").exists()
+
+
+def test_resolve_bridge_mocked_live_export(tmp_path: Path) -> None:
+    class _FakeTimeline:
+        def GetName(self): return "MainEdit"
+        def GetSetting(self, k): return "30"
+        def GetStartFrame(self): return 0
+        def GetEndFrame(self): return 300
+        def GetMarkers(self): return {0: {"name": "Intro"}}
+        def GetTrackCount(self, t): return 2 if t == "audio" else 1
+        def GetTrackName(self, t, i): return "VO_Main" if i == 1 else "BGM_SFX"
+        def GetIsTrackEnabled(self, t, i): return True
+        def SetTrackEnable(self, t, i, v): self.states[i] = v
+        def Export(self, path, et, es):
+            Path(path).write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n", encoding="utf-8")
+            return True
+        states = {1: True, 2: True}
+
+    tl = _FakeTimeline()
+
+    class _FakeProject:
+        def __init__(self): self.renders = []
+        def GetName(self): return "MyProject"
+        def GetCurrentTimeline(self): return tl
+        def SetCurrentRenderFormatAndCodec(self, fmt, codec): pass
+        def SetRenderSettings(self, d): self.cur = d
+        def AddRenderJob(self): return "job1"
+        def StartRendering(self, ids):
+            td = Path(self.cur["TargetDir"])
+            name = self.cur["CustomName"]
+            ext = "mp4" if self.cur.get("ExportVideo") else "wav"
+            (td / f"{name}.{ext}").write_bytes(b"rendered")
+        def IsRenderingInProgress(self): return False
+
+    class _FakeResolve:
+        EXPORT_SRT = 1
+        EXPORT_NONE = 0
+
+    info = inspect_current_timeline(resolve=_FakeResolve(), project=_FakeProject())
+    assert info["audio_tracks"][0]["role"] == "vo"
+    assert info["audio_tracks"][1]["role"] == "me"
+
+    res = export_current_timeline_to_episode(
+        inputs_dir=tmp_path / "inputs",
+        cache_root=tmp_path / "cache",
+        vo_tracks=[1],
+        me_tracks=[2],
+        resolve=_FakeResolve(),
+        project=_FakeProject(),
+    )
+    assert (tmp_path / "inputs" / "master_video.mp4").exists()
+    assert (tmp_path / "inputs" / "stem_vo.wav").exists()
+    assert (tmp_path / "inputs" / "stem_me.wav").exists()
+    assert (tmp_path / "inputs" / "source.srt").exists()
+    assert tl.states == {1: True, 2: True}
+    assert res["timeline_name"] == "MainEdit"
+
+
+def test_youtube_workspace_and_web_v2_api(tmp_path: Path) -> None:
+    out_root = tmp_path / "nas_publish"
+    cache_root = tmp_path / "ssd_cache"
+    settings_file = tmp_path / "settings.yaml"
+    s = load_settings("config/settings.yaml")
+    s.paths.output_root = str(out_root)
+    s.paths.cache_root = str(cache_root)
+    save_settings(s, settings_file)
+
+    ch = create_local_channel("ABCineTech", out_root)
+    assert ch["folder_name"] == "ABCineTech"
+
+    class _FakeYT:
+        def channels(self):
+            class _C:
+                def list(self, **kw):
+                    class _E:
+                        def execute(self):
+                            return {"items": [{"snippet": {"title": "ABCineTech"}, "contentDetails": {"relatedPlaylists": {"uploads": "UU123"}}}]}
+                    return _E()
+            return _C()
+        def playlistItems(self):
+            class _P:
+                def list(self, **kw):
+                    class _E:
+                        def execute(self):
+                            return {"items": [{"contentDetails": {"videoId": "dQw4w9WgXcQ"}, "snippet": {"title": "Ep 1", "publishedAt": "2026-12-16T00:00:00Z"}}]}
+                    return _E()
+            return _P()
+
+    eps = sync_channel_episodes(ch["channel_id"], YouTubeConfig(), out_root, youtube=_FakeYT())
+    assert len(eps) == 1
+
+    def _fake_runner(spec, settings, langs, on_progress):
+        on_progress("translating", "mocked")
+        for code in spec.targets:
+            ld = spec.episode_dir / code
+            ld.mkdir(parents=True, exist_ok=True)
+            (ld / f"final_{code}.mp4").write_bytes(b"0123456789abcdefghij")
+        (spec.episode_dir / "review_board.html").write_text("<html>board</html>", encoding="utf-8")
+        return {"ok": True}
+
+    jm = JobManager(
+        settings_loader=lambda: load_settings(settings_file),
+        languages_loader=lambda: load_languages("config/languages.yaml").languages,
+        runner=_fake_runner,
+    )
+    app = create_app(settings_path=settings_file, languages_path="config/languages.yaml", job_manager=jm)
+    client = TestClient(app)
+
+    assert client.get("/api/config").json()["cache_root"] == str(cache_root)
+    assert client.post("/api/paths/test", json={"path": str(tmp_path)}).json()["writable"] is True
+
+    prep = client.post("/api/episodes/prepare", json={"channel_folder": "ABCineTech", "mode": "new", "episode_name": "EP01"}).json()
+    assert prep["episode_folder"] == "EP01"
+
+    (out_root / "ABCineTech" / "EP01" / "inputs" / "source_meta.json").write_text(
+        json.dumps({"title": "Demo Title", "description": "Demo Desc", "tags": ["t1", "t2"]}),
+        encoding="utf-8",
+    )
+    prep2 = client.post("/api/episodes/prepare", json={"channel_folder": "ABCineTech", "mode": "new", "episode_name": "EP01"}).json()
+    assert prep2["source_meta"]["title"] == "Demo Title"
+
+    up = client.post(
+        "/api/episodes/upload-inputs",
+        data={"channel_folder": "ABCineTech", "episode_folder": "EP01"},
+        files={
+            "source_srt": ("s.srt", b"1\n00:00:00,000 --> 00:00:02,000\nhi\n", "text/plain"),
+            "master_video": ("v.mp4", b"fake-mp4", "video/mp4"),
+        },
+    )
+    assert up.status_code == 200
+    assert up.json()["inputs"]["source_srt"] is True
+
+    run = client.post("/api/episodes/run", json={"channel_folder": "ABCineTech", "episode_folder": "EP01", "targets": ["en"]})
+    assert run.status_code == 202
+    jid = run.json()["job_id"]
+    for _ in range(30):
+        j = client.get(f"/api/jobs/{jid}").json()
+        if j["status"] == "completed":
+            break
+        time.sleep(0.05)
+    assert j["status"] == "completed"
+
+    r_range = client.get("/review/ABCineTech/EP01/en/final_en.mp4", headers={"Range": "bytes=0-9"})
+    assert r_range.status_code == 206
+    assert r_range.content == b"0123456789"
+
+
+def test_upload_youtube_oauth_secret(tmp_path: Path) -> None:
+    settings_file = tmp_path / "settings.yaml"
+    s = load_settings("config/settings.yaml")
+    s.youtube.client_secret_path = str(tmp_path / "youtube_client_secret.json")
+    save_settings(s, settings_file)
+
+    app = create_app(settings_path=settings_file, languages_path="config/languages.yaml")
+    client = TestClient(app)
+    assert client.get("/api/config").json()["youtube_secret_exists"] is False
+
+    bad_web = client.post(
+        "/api/youtube/upload-secret",
+        files={"file": ("client_secret_web.json", json.dumps({"web": {"client_id": "x"}}).encode(), "application/json")},
+    )
+    assert bad_web.status_code == 400
+
+    good = client.post(
+        "/api/youtube/upload-secret",
+        files={
+            "file": (
+                "client_secret_123456.apps.googleusercontent.com.json",
+                json.dumps({"installed": {"client_id": "cid-123", "client_secret": "sec-456"}}).encode(),
+                "application/json",
+            )
+        },
+    )
+    assert good.status_code == 200
+    assert good.json()["ok"] is True
+    assert client.get("/api/config").json()["youtube_secret_exists"] is True
+
+
+def test_extract_thumb_copy_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import yt_autodub.web_app as wa
+
+    settings_file = tmp_path / "settings.yaml"
+    s = load_settings("config/settings.yaml")
+    out_root = tmp_path / "nas"
+    s.paths.output_root = str(out_root)
+    save_settings(s, settings_file)
+
+    inputs = out_root / "ChanA" / "EP01" / "inputs"
+    inputs.mkdir(parents=True)
+    (inputs / "thumb_ref.jpg").write_bytes(b"fake-jpg")
+
+    monkeypatch.setattr(wa, "extract_thumbnail_text", lambda img, tmpl, client: {"badge": "NEW", "headline": "TEST", "subtext": "SUB"})
+
+    class _DummyClient:
+        def __init__(self, cfg): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def unload(self): pass
+
+    monkeypatch.setattr(wa, "OllamaClient", _DummyClient)
+
+    app = create_app(settings_path=settings_file, languages_path="config/languages.yaml")
+    client = TestClient(app)
+    r = client.post("/api/episodes/extract-thumb-copy", json={"channel_folder": "ChanA", "episode_folder": "EP01"})
+    assert r.status_code == 200
+    assert r.json()["thumb_copy"]["headline"] == "TEST"
+    assert (inputs / "thumb_copy.json").exists()
+
+
+def test_llm_gemini_client_and_tts_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+    from yt_autodub.config import LLMConfig, save_languages
+    from yt_autodub.ollama_client import OllamaClient
+    from yt_autodub.tts_catalog import build_language_config, detect_qwen_tts_languages
+
+    # 1. Qwen3-TTS 10-language detection & validation
+    qwen_langs = detect_qwen_tts_languages(r"D:\VoiceRTX")
+    assert "german" in qwen_langs and "french" in qwen_langs
+    with pytest.raises(ValueError):
+        build_language_config("th", tts_engine="qwen")
+    th_cfg = build_language_config("th", tts_engine="omnivoice")
+    assert th_cfg.tts_engine == "omnivoice"
+    de_cfg = build_language_config("de", tts_engine="qwen")
+    assert de_cfg.tts_engine == "qwen"
+
+    # 2. Gemini / OpenAI-compatible client mode
+    captured: dict = {}
+
+    def _fake_post(self, url, json=None, **kw):
+        captured["url"] = url
+        captured["json"] = json
+        captured["auth"] = self.headers.get("Authorization")
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"ok": true}'}}]},
+            request=httpx.Request("POST", "https://example.com" + url),
+        )
+
+    with monkeypatch.context() as mp:
+        mp.setattr(httpx.Client, "post", _fake_post)
+        with OllamaClient(LLMConfig(provider="gemini", model="gemini-3.1-flash-lite"), api_key="test-key") as c:
+            res = c.chat_json("sys", "usr", images=["YWJj"])
+            c.unload()  # no-op for gemini
+    assert res == {"ok": True}
+    assert captured["url"] == "/chat/completions"
+    assert captured["auth"] == "Bearer test-key"
+    assert captured["json"]["response_format"] == {"type": "json_object"}
+    assert captured["json"]["messages"][1]["content"][1]["type"] == "image_url"
+
+    # 3. Web API LLM & language management
+    settings_file = tmp_path / "settings.yaml"
+    langs_file = tmp_path / "languages.yaml"
+    s = load_settings("config/settings.yaml")
+    s.ollama.model = "qwen3.5:27b"
+    save_settings(s, settings_file)
+    save_languages(load_languages("config/languages.yaml"), langs_file)
+
+    app = create_app(settings_path=settings_file, languages_path=langs_file)
+    client = TestClient(app)
+    assert client.post("/api/languages", json={"code": "th", "tts_engine": "omnivoice", "voice": "ruina"}).status_code == 200
+    assert "th" in client.get("/api/languages/catalog").json()["configured"]
+    assert client.delete("/api/languages/th").status_code == 200
+    assert "th" not in client.get("/api/languages/catalog").json()["configured"]
+
+
+def test_edit_thumbnail_gemini_mocked(tmp_path: Path) -> None:
+    import base64
+    import io
+    import httpx
+    from PIL import Image
+    from yt_autodub.thumbnail_localizer import edit_thumbnail_gemini
+
+    langs = load_languages("config/languages.yaml").languages
+    src_img = tmp_path / "src.jpg"
+    Image.new("RGB", (640, 360), (10, 20, 30)).save(src_img, format="JPEG")
+
+    # Passthrough when target == source
+    out_same = edit_thumbnail_gemini(src_img, "zh", "zh", langs["en"], tmp_path / "same.png", api_key="")
+    assert out_same.exists()
+    with Image.open(out_same) as im:
+        assert im.size == (1280, 720)
+
+    # Mocked Gemini image edit response (skips thought=True part)
+    buf_thought = io.BytesIO()
+    Image.new("RGB", (320, 180), (255, 0, 0)).save(buf_thought, format="PNG")
+    buf_final = io.BytesIO()
+    Image.new("RGB", (1280, 720), (0, 255, 0)).save(buf_final, format="PNG")
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["x-goog-api-key"] == "gem-key"
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"text": "draft", "thought": True},
+                                {"inlineData": {"mimeType": "image/png", "data": base64.b64encode(buf_thought.getvalue()).decode()}, "thought": True},
+                                {"inlineData": {"mimeType": "image/png", "data": base64.b64encode(buf_final.getvalue()).decode()}},
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    transport = httpx.MockTransport(_handler)
+    with httpx.Client(transport=transport) as hc:
+        out_en = edit_thumbnail_gemini(src_img, "zh", "en", langs["en"], tmp_path / "en.png", api_key="gem-key", http_client=hc)
+    assert out_en.exists()
+    with Image.open(out_en) as im:
+        assert im.size == (1280, 720)
+        assert im.getpixel((10, 10)) == (0, 255, 0)
+
+
+def test_pipeline_incremental_skip_existing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import yt_autodub.pipeline as pl
+    from yt_autodub.pipeline import EpisodeJobSpec, execute_episode_pipeline, inspect_episode_language_status
+
+    ep_dir = tmp_path / "ep"
+    (ep_dir / "inputs").mkdir(parents=True)
+    srt_p = ep_dir / "inputs" / "source.srt"
+    srt_p.write_text("1\n00:00:00,000 --> 00:00:02,000\nhi\n", encoding="utf-8")
+    vid_p = ep_dir / "inputs" / "master_video.mp4"
+    vid_p.write_bytes(b"mp4")
+
+    # Pre-populate completed 'en'
+    en_dir = ep_dir / "en"
+    en_dir.mkdir(parents=True)
+    (en_dir / "segments_en.json").write_text("[]", encoding="utf-8")
+    (en_dir / "dub_aligned_en.wav").write_bytes(b"wav")
+    (en_dir / "dub_manifest_en.json").write_text("[]", encoding="utf-8")
+    (en_dir / "final_en.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nen\n", encoding="utf-8")
+    (en_dir / "final_en.vtt").write_text("WEBVTT\n", encoding="utf-8")
+    (en_dir / "final_en.mp4").write_bytes(b"keep-en-mp4")
+
+    st = inspect_episode_language_status(ep_dir)
+    assert st["en"]["completed"] is True
+
+    called_langs: list[str] = []
+    monkeypatch.setattr(pl, "probe_duration", lambda p: 2.0)
+    monkeypatch.setattr(pl, "translate_srt_file", lambda **kw: (called_langs.append(kw["target_lang_code"]), kw["out_dir"] / f"segments_{kw['target_lang_code']}.json")[1:] and (None, kw["out_dir"] / f"segments_{kw['target_lang_code']}.json"))
+
+    def _fake_dub(segments_by_lang, **kw):
+        return {c: (ep_dir / c / f"dub_aligned_{c}.wav", ep_dir / c / f"dub_manifest_{c}.json") for c in segments_by_lang}
+
+    monkeypatch.setattr(pl, "dub_multi_language", _fake_dub)
+    monkeypatch.setattr(pl, "regenerate_subtitles", lambda **kw: ((kw["out_dir"] / f"final_{kw['lang_code']}.srt").write_text("srt", encoding="utf-8"), (kw["out_dir"] / f"final_{kw['lang_code']}.vtt").write_text("vtt", encoding="utf-8")))
+    monkeypatch.setattr(pl, "mix_audio_tracks", lambda **kw: kw["out_wav"])
+    monkeypatch.setattr(pl, "mux_video_audio", lambda **kw: kw["out_mp4"].write_bytes(b"new-mp4"))
+    monkeypatch.setattr(pl, "build_review_board", lambda *a, **kw: ep_dir / "review_board.html")
+
+    s = load_settings("config/settings.yaml")
+    s.paths.cache_root = str(tmp_path / "cache")
+    langs = load_languages("config/languages.yaml").languages
+
+    spec = EpisodeJobSpec(episode_dir=ep_dir, source_srt=srt_p, master_video=vid_p, targets=["en", "ja"], skip_existing=True)
+    execute_episode_pipeline(spec, s, langs)
+    assert called_langs == ["ja"]
+    assert (en_dir / "final_en.mp4").read_bytes() == b"keep-en-mp4"
+    assert (ep_dir / "ja" / "final_ja.mp4").read_bytes() == b"new-mp4"
+
+
+def test_web_thumbnail_config_and_standalone_generate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from PIL import Image
+    import yt_autodub.pipeline as pl
+
+    out_root = tmp_path / "nas"
+    settings_file = tmp_path / "settings.yaml"
+    s = load_settings("config/settings.yaml")
+    s.paths.output_root = str(out_root)
+    s.paths.cache_root = str(tmp_path / "cache")
+    save_settings(s, settings_file)
+
+    ep_dir = out_root / "DemoCh" / "EP01"
+    (ep_dir / "inputs").mkdir(parents=True)
+    Image.new("RGB", (640, 360), (20, 30, 40)).save(ep_dir / "inputs" / "thumb_ref.jpg", format="JPEG")
+    (ep_dir / "en").mkdir(parents=True)
+    (ep_dir / "en" / "final_en.mp4").write_bytes(b"mp4")
+
+    monkeypatch.setattr(pl, "edit_thumbnail_gemini", lambda **kw: (Image.new("RGB", (1280, 720), (0, 128, 255)).save(kw["out_png"], format="PNG"), kw["out_png"])[1])
+
+    app = create_app(settings_path=settings_file, languages_path="config/languages.yaml")
+    client = TestClient(app)
+
+    r_cfg = client.post("/api/config/thumbnail", json={"mode": "gemini_edit", "gemini_image_model": "gemini-3.1-flash-image-preview", "image_size": "2K"})
+    assert r_cfg.status_code == 200
+    assert client.get("/api/config").json()["thumbnail"]["image_size"] == "2K"
+
+    r_gen = client.post("/api/episodes/generate-thumbnails", json={"channel_folder": "DemoCh", "episode_folder": "EP01", "targets": ["en", "ja"], "force": True})
+    assert r_gen.status_code == 200
+    assert r_gen.json()["generated"] == ["en", "ja"]
+    assert (ep_dir / "en" / "thumb_en.png").exists()
+    assert (ep_dir / "ja" / "thumb_ja.png").exists()
+    assert (ep_dir / "review_board.html").exists()
+
+
+def test_voice_manager_and_api(tmp_path: Path) -> None:
+    from yt_autodub.voice_manager import add_voice, delete_voice, list_voices, update_voice_transcript
+
+    vdir = tmp_path / "voices"
+    src_wav = tmp_path / "raw_sample.wav"
+    sr = 44100
+    t = np.arange(int(sr * 2.5)) / sr
+    sf.write(str(src_wav), (0.25 * np.sin(2 * np.pi * 220 * t)).astype(np.float32), sr)
+
+    added = add_voice(vdir, "neil_test", src_wav, transcript="你好世界", trim_start=0.2, trim_end=2.2)
+    assert added["name"] == "neil_test"
+    assert added["sample_rate"] == 24000
+    assert 1.5 <= added["duration_sec"] <= 2.1
+    assert added["supports_icl"] is True
+
+    listed = list_voices(vdir)
+    assert len(listed) == 1 and listed[0]["name"] == "neil_test"
+
+    updated = update_voice_transcript(vdir, "neil_test", "更新后的逐字稿")
+    assert updated["transcript"] == "更新后的逐字稿"
+
+    settings_file = tmp_path / "settings.yaml"
+    s = load_settings("config/settings.yaml")
+    s.models.voices_dir = str(vdir)
+    save_settings(s, settings_file)
+    app = create_app(settings_path=settings_file, languages_path="config/languages.yaml")
+    client = TestClient(app)
+    assert client.get("/api/voices").json()["voices"][0]["name"] == "neil_test"
+    assert client.get("/api/voices/neil_test/audio").status_code == 200
+    assert client.delete("/api/voices/neil_test").status_code == 200
+    assert list_voices(vdir) == []
+
+
+def test_runtime_paths_and_vocal_separator_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import yt_autodub.vocal_separator as vs
+    from yt_autodub.config import resolve_runtime_paths
+
+    # load_settings fallback to settings.example.yaml
+    (tmp_path / "settings.example.yaml").write_text(Path("config/settings.example.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+    s_fallback = load_settings(tmp_path / "settings.yaml")
+    assert s_fallback.models.models_root == r"D:\PublishDeckModels"
+
+    s = load_settings("config/settings.yaml")
+    s.models.models_root = str(tmp_path / "CustomModels")
+    (tmp_path / "CustomModels" / "qwen3_tts").mkdir(parents=True)
+    (tmp_path / "CustomModels" / "qwen3_tts" / "config.json").write_text("{}", encoding="utf-8")
+    rt = resolve_runtime_paths(s)
+    assert rt["qwen_model_dir"] == tmp_path / "CustomModels" / "qwen3_tts"
+
+    # Mocked /api/episodes/separate-vocals
+    out_root = tmp_path / "nas"
+    settings_file = tmp_path / "settings.yaml"
+    s.paths.output_root = str(out_root)
+    save_settings(s, settings_file)
+    inp = out_root / "Ch" / "Ep1" / "inputs"
+    inp.mkdir(parents=True)
+    (inp / "master_video.mp4").write_bytes(b"mp4")
+
+    def _fake_sep(src, out_vo, out_me, settings, model_name=None, work_dir=None):
+        Path(out_vo).write_bytes(b"vo")
+        Path(out_me).write_bytes(b"me")
+        return Path(out_vo), Path(out_me)
+
+    monkeypatch.setattr("yt_autodub.web_app.separate_vocals_and_bgm", _fake_sep)
+    app = create_app(settings_path=settings_file, languages_path="config/languages.yaml")
+    client = TestClient(app)
+    res = client.post("/api/episodes/separate-vocals", json={"channel_folder": "Ch", "episode_folder": "Ep1"})
+    assert res.status_code == 200
+    assert res.json()["inputs"]["stem_vo"] is True
+    assert res.json()["inputs"]["stem_me"] is True

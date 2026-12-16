@@ -1,0 +1,27 @@
+{
+  "channel_tone": "轻松、干货向、节奏明快的技术与旅行Vlog",
+  "do_not_translate": [
+    "RTX 4090",
+    "DaVinci Resolve",
+    "VoiceRTX",
+    "Ollama"
+  ],
+  "terms": {
+    "ja": {
+      "京都站": "京都駅",
+      "新干线": "新幹線"
+    },
+    "en": {
+      "京都站": "Kyoto Station",
+      "新干线": "bullet train"
+    },
+    "ko": {
+      "京都站": "교토역",
+      "新干线": "신칸센"
+    },
+    "es": {
+      "京都站": "Estación de Kioto",
+      "新干线": "tren bala"
+    }
+  }
+}

@@ -1,0 +1,1263 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f4f2">
+  <title>PublishDeck — 多语言本地化发布工作台</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f4f4f2;
+      --panel: #ffffff;
+      --surface: #f7f7f5;
+      --line: #d4d5d4;
+      --line-hover: #949896;
+      --muted: #646866;
+      --text: #323534;
+      --ink: #242725;
+      --accent: #2866b2;
+      --accent-hover: #205794;
+      --accent-soft: #eaf2fc;
+      --accent-border: #b8d1ef;
+      --ok: #277458;
+      --ok-bg: #e5f4ed;
+      --warn: #946016;
+      --warn-bg: #fff2d9;
+      --danger: #b43b29;
+      --danger-bg: #fff3ee;
+      --font: "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
+      --shadow-card: 0 2px 4px #202b391b;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 14px/1.5 var(--font); background: var(--bg); color: var(--text); }
+    button, select, input, textarea { font: inherit; }
+    button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+    header {
+      position: sticky; top: 0; z-index: 10;
+      height: 68px; display: flex; flex-wrap: wrap; align-items: center; gap: 14px;
+      padding: 0 28px; background: var(--bg); border-bottom: 1px solid var(--line);
+    }
+    .brand-wrap { display: flex; align-items: center; gap: 10px; }
+    .brand { font-size: 18px; font-weight: 700; color: var(--ink); letter-spacing: -0.02em; }
+    .release-badge {
+      font: 500 11px/1.2 ui-monospace, monospace; color: var(--accent);
+      background: var(--accent-soft); border: 1px solid var(--accent-border);
+      padding: 3px 8px; border-radius: 99px;
+    }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; font-size: 12px; color: var(--muted); }
+    .chip { background: var(--panel); border: 1px solid var(--line); padding: 4px 10px; border-radius: 99px; }
+
+    nav {
+      display: flex; flex-wrap: wrap; gap: 20px; padding: 0 28px;
+      background: var(--bg); border-bottom: 1px solid var(--line);
+    }
+    .tab-btn {
+      background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+      padding: 13px 4px; color: var(--muted); cursor: pointer; font-weight: 600; font-size: 14px;
+    }
+    .tab-btn:hover { color: var(--text); }
+    .tab-btn.active { border-bottom-color: var(--accent); color: var(--accent); }
+
+    main { max-width: 1420px; margin: 0 auto; padding: 24px 28px 48px; }
+    .tab { display: none; }
+    .tab.active { display: block; }
+
+    .hero {
+      background: radial-gradient(ellipse at 98% 0%, #d4d5d4 0%, transparent 63%), var(--panel);
+      border: 1px solid var(--line); border-radius: 15px; padding: 20px 24px; margin-bottom: 18px;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px;
+    }
+    .eyebrow { color: var(--accent); font: 11px/1.5 ui-monospace, monospace; letter-spacing: .12em; text-transform: uppercase; }
+    .hero h1 { font-size: 22px; margin: 3px 0 2px; color: var(--ink); letter-spacing: -0.02em; }
+    .hero p { margin: 0; color: var(--muted); font-size: 13px; }
+
+    .card {
+      background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+      padding: 18px 20px; margin-bottom: 16px; box-shadow: var(--shadow-card);
+    }
+    .card h3 { margin: 0 0 10px; font-size: 15px; color: var(--ink); }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 14px; }
+    @media (max-width: 960px) { .grid2, .grid3 { grid-template-columns: 1fr; } }
+
+    label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 5px; }
+    input[type=text], input[type=number], input[type=password], textarea, select {
+      width: 100%; background: var(--bg); color: var(--text);
+      border: 1px solid var(--line); border-radius: 5px; padding: 7px 10px; font-size: 13px;
+    }
+    input:hover, textarea:hover, select:hover { border-color: var(--line-hover); }
+    input[type=file] { width: 100%; color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+    .row { margin-bottom: 12px; }
+
+    .btn {
+      background: var(--accent); color: #ffffff; border: 1px solid var(--accent);
+      padding: 8px 14px; border-radius: 7px; cursor: pointer; font-weight: 600; font-size: 13px;
+    }
+    .btn:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .btn.secondary { background: var(--panel); border: 1px solid var(--line); color: var(--text); font-weight: 500; }
+    .btn.secondary:hover { border-color: var(--line-hover); background: var(--surface); }
+    .btn.ok { background: var(--ok); border-color: var(--ok); color: #ffffff; }
+    .btn.danger { background: var(--panel); border: 1px solid var(--line); color: var(--danger); }
+    .btn.danger:hover { border-color: var(--danger); background: var(--danger-bg); }
+    .btn:disabled { opacity: .45; cursor: not-allowed; }
+
+    .langs-wrap, .chk-wrap { display: flex; flex-wrap: wrap; gap: 8px; }
+    .lang-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      background: var(--surface); border: 1px solid var(--line);
+      padding: 5px 11px; border-radius: 7px; cursor: pointer; font-size: 13px; color: var(--text);
+    }
+    .preview-path {
+      font-family: ui-monospace, monospace; font-size: 12px; color: var(--accent);
+      background: var(--surface); padding: 8px 12px; border-radius: 7px; border: 1px solid var(--line); word-break: break-all;
+    }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; }
+    .b-ok, .b-completed { background: var(--ok-bg); color: var(--ok); }
+    .b-miss, .b-queued { background: #eeeeec; color: var(--muted); }
+    .b-running { background: var(--accent-soft); color: var(--accent); }
+    .b-failed { background: var(--danger-bg); color: var(--danger); }
+
+    .lib-layout { display: grid; grid-template-columns: 300px 1fr; gap: 16px; }
+    @media (max-width: 960px) { .lib-layout { grid-template-columns: 1fr; } }
+    .side-button {
+      display: flex; flex-direction: column; width: 100%; text-align: left; gap: 3px;
+      padding: 10px 12px; border-radius: 7px; border: 1px solid transparent;
+      background: transparent; cursor: pointer; margin-bottom: 4px; color: var(--text);
+    }
+    .side-button:hover { background: var(--surface); border-color: var(--line); }
+    .side-button.active { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
+    .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-right: 6px; }
+    iframe { width: 100%; height: 760px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+    pre {
+      background: var(--surface); border: 1px solid var(--line); padding: 12px; border-radius: 7px;
+      overflow: auto; font-size: 12px; color: var(--text); max-height: 260px; margin: 8px 0 0;
+    }
+    .track-row {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
+      padding: 8px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 7px;
+      margin-bottom: 6px; font-size: 13px;
+    }
+    .muted { color: var(--muted); font-size: 12px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand-wrap">
+      <div class="brand">PublishDeck</div>
+      <span class="release-badge" id="hdr-ver">v0.3.0-beta.1</span>
+    </div>
+    <div class="chips">
+      <span class="chip" id="hdr-model">AI: ...</span>
+      <span class="chip" id="hdr-root">总路径: ...</span>
+      <span class="chip" id="hdr-cache">缓存: ...</span>
+      <span class="chip" id="hdr-lan">LAN: ...</span>
+    </div>
+  </header>
+  <nav>
+    <button class="tab-btn active" onclick="showTab('studio', this)">1. 节目工作台（新增/修改）</button>
+    <button class="tab-btn" onclick="showTab('jobs', this)">2. 任务队列</button>
+    <button class="tab-btn" onclick="showTab('library', this)">3. 频道节目库 &amp; 审片 / 回导</button>
+    <button class="tab-btn" style="margin-left:auto;" onclick="showTab('settings', this)">⚙ 设置</button>
+  </nav>
+
+  <main>
+    <!-- Tab 1: Studio -->
+    <section id="tab-studio" class="tab active">
+      <div class="hero">
+        <div>
+          <div class="eyebrow">PUBLISHDECK · MULTILINGUAL STUDIO</div>
+          <h1>多语言配音、人声分离与发布工作台</h1>
+          <p>支持 YouTube 同步、达芬奇一键导出、BS-RoFormer 人声/背景分离、VoiceRTX 配音、MMS_FA 字幕对齐与 Gemini 封面改字。</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="grid3">
+          <div class="row">
+            <label>选择频道（在「设置」同步或新建）</label>
+            <select id="st-channel" onchange="onChannelChange()"></select>
+          </div>
+          <div class="row">
+            <label>节目类型</label>
+            <select id="st-mode" onchange="onModeChange()">
+              <option value="new">新增一期节目（未发布）</option>
+              <option value="existing">修改已有节目（从频道同步库选择）</option>
+            </select>
+          </div>
+          <div class="row" id="ep-new-wrap">
+            <label>新节目期号 / 名称</label>
+            <input type="text" id="st-ep-new" value="EP001" oninput="updateEpisodePreview()">
+          </div>
+          <div class="row" id="ep-exist-wrap" style="display:none;">
+            <label>选择已有节目</label>
+            <select id="st-ep-exist" onchange="updateEpisodePreview()"></select>
+          </div>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+          <button class="btn" onclick="prepareEpisode()">确认并打开本期工作目录</button>
+          <div class="preview-path" id="st-path-preview" style="flex:1;">准备中...</div>
+        </div>
+        <div class="chk-wrap" id="inputs-checklist" style="margin-top:12px;"></div>
+        <div style="margin-top:12px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding-top:10px;border-top:1px solid var(--line);">
+          <button class="btn secondary" id="btn-sep-vocals" onclick="separateVocals()">🎙️ 分离人声与背景音乐 (BS-RoFormer)</button>
+          <span class="muted" id="sep-msg">若原视频无单独 M&amp;E 背景轨，可一键拆出干声 (VO) 与背景音乐+音效 (M&amp;E)。</span>
+        </div>
+      </div>
+
+      <div class="grid3">
+        <!-- DaVinci Resolve 1-Click Export -->
+        <div class="card">
+          <h3>达芬奇一键导出（当前打开工程）</h3>
+          <p class="muted" style="margin-top:0;">直接读取本机已打开的 DaVinci Resolve 时间线，一键导出无声母版视频、人声干声(VO)、背景音乐+音效(M&amp;E)与原字幕。</p>
+          <button class="btn secondary" onclick="inspectResolve()">读取当前达芬奇时间线</button>
+          <div id="resolve-info" style="margin-top:10px;font-size:13px;"></div>
+          <div id="resolve-tracks" style="margin-top:8px;"></div>
+          <button class="btn ok" id="btn-resolve-export" style="margin-top:10px;display:none;" onclick="exportFromResolve()">一键导出到本期 inputs</button>
+        </div>
+
+        <!-- YouTube Pull -->
+        <div class="card">
+          <h3>从 YouTube 拉取字幕 / 视频 / 文案</h3>
+          <p class="muted" style="margin-top:0;">适合「修改已有节目」时，直接把线上原字幕、视频和标题简介同步到本期 inputs。</p>
+          <div class="row"><label>Video ID</label><input type="text" id="yt-pull-vid" placeholder="选择已有节目自动填入"></div>
+          <div class="grid2">
+            <div class="row"><label>原字幕语言</label><input type="text" id="yt-pull-lang" value="zh"></div>
+            <div class="row"><label>视频画质</label><select id="yt-pull-height"><option value="1080">1080p</option><option value="2160">最高画质 (4K)</option><option value="720">720p</option></select></div>
+          </div>
+          <div class="chk-wrap" style="margin-bottom:10px;font-size:12px;">
+            <label class="lang-pill"><input type="checkbox" id="yt-chk-srt" checked> 原字幕</label>
+            <label class="lang-pill"><input type="checkbox" id="yt-chk-vid" checked> 母版视频</label>
+            <label class="lang-pill"><input type="checkbox" id="yt-chk-meta" checked> 标题简介</label>
+            <label class="lang-pill"><input type="checkbox" id="yt-chk-thumb" checked> 识别封面大字</label>
+          </div>
+          <button class="btn secondary" id="btn-yt-dl" onclick="pullFromYouTube(false)">免认证拉取 (yt-dlp)</button>
+          <button class="btn secondary" id="btn-yt-api" style="margin-top:6px;" onclick="pullFromYouTube(true)">API 拉取字幕+元数据</button>
+          <div id="yt-pull-msg" class="muted" style="margin-top:8px;"></div>
+        </div>
+
+        <!-- LAN Upload -->
+        <div class="card">
+          <h3>局域网补充上传文件</h3>
+          <p class="muted" style="margin-top:0;">任意局域网电脑可直接上传/覆盖文件到本期 inputs（缺哪个传哪个）。</p>
+          <label>原字幕 (.srt)</label><input type="file" id="up-srt" accept=".srt">
+          <label>母版视频 (.mp4)</label><input type="file" id="up-video" accept=".mp4,.mov,.mkv">
+          <label>人声干声 stem_vo.wav</label><input type="file" id="up-vo" accept=".wav">
+          <label>背景音乐+音效 stem_me.wav</label><input type="file" id="up-me" accept=".wav">
+          <label>封面无字底图 (.png/.jpg)</label><input type="file" id="up-thumb" accept=".png,.jpg,.jpeg">
+          <label>原封面图（带文字，供 Gemini 直接换字）</label><input type="file" id="up-thumb-ref" accept=".png,.jpg,.jpeg,.webp">
+          <button class="btn secondary" onclick="uploadInputs()">上传到本期 inputs</button>
+          <div id="up-msg" class="muted" style="margin-top:8px;"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="grid2">
+          <div class="row">
+            <label>源语言</label>
+            <select id="st-source"><option value="zh">zh (Chinese)</option><option value="en">en (English)</option><option value="ja">ja (Japanese)</option></select>
+          </div>
+          <div class="row">
+            <label>目标语种（可多选）</label>
+            <div class="langs-wrap" id="st-targets"></div>
+          </div>
+        </div>
+        <details id="meta-details">
+          <summary style="cursor:pointer;font-weight:600;">补充 YouTube 原文案与封面大字（可选）</summary>
+          <div class="grid2" style="margin-top:12px;">
+            <div>
+              <div class="row"><label>原标题</label><input type="text" id="meta-title"></div>
+              <div class="row"><label>原标签（逗号分隔）</label><input type="text" id="meta-tags"></div>
+              <div class="row"><label>原简介</label><textarea id="meta-desc" rows="3"></textarea></div>
+            </div>
+            <div>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                <span class="muted">封面大字槽位</span>
+                <button class="btn secondary" type="button" style="padding:4px 10px;font-size:12px;" onclick="extractThumbCopy()">AI 识别线上封面大字</button>
+              </div>
+              <div class="row"><label>封面角标 (badge)</label><input type="text" id="th-badge"></div>
+              <div class="row"><label>封面主标题 (headline)</label><textarea id="th-headline" rows="2"></textarea></div>
+              <div class="row"><label>封面副标题 (subtext)</label><input type="text" id="th-subtext"></div>
+            </div>
+          </div>
+        </details>
+        <div style="margin-top:14px;display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
+          <label class="lang-pill"><input type="checkbox" id="st-skip-existing" checked> 增量模式（跳过已有成片语种）</label>
+          <label class="lang-pill"><input type="checkbox" id="st-auto-sep"> 缺少背景轨时自动分离人声/BGM</label>
+          <button class="btn" onclick="runEpisodeJob()">提交到 RTX 4090 队列开始制作</button>
+          <button class="btn secondary" id="btn-st-gen-thumb" onclick="generateThumbnailsFromStudio()">🎨 仅生成/补跑多语种封面</button>
+          <span id="run-msg" class="muted"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 2: Jobs -->
+    <section id="tab-jobs" class="tab">
+      <div class="card" style="display:flex;justify-content:space-between;align-items:center;">
+        <strong>单卡串行任务队列（自动隔离缓存计算，成品统一落盘总路径）</strong>
+        <button class="btn secondary" onclick="loadJobs()">刷新</button>
+      </div>
+      <div id="jobs-list"></div>
+    </section>
+
+    <!-- Tab 3: Library & Review -->
+    <section id="tab-library" class="tab">
+      <div class="lib-layout">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+            <strong>频道 / 节目库</strong>
+            <button class="btn secondary" style="padding:4px 10px;font-size:12px;" onclick="refreshChannels()">刷新</button>
+          </div>
+          <div id="lib-tree">加载中...</div>
+        </div>
+        <div class="card">
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+            <div id="lib-preview-head" class="muted">请选择左侧节目查看成片、字幕与封面</div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+              <select id="imp-lang" style="width:90px;padding:5px;"><option value="en">en</option><option value="ja">ja</option><option value="ko">ko</option><option value="es">es</option></select>
+              <button class="btn ok" style="padding:6px 12px;font-size:12px;" onclick="importToResolve()">一键回导达芬奇</button>
+              <select id="lib-thumb-scope" style="width:125px;padding:5px;">
+                <option value="all">全部已有语种</option>
+                <option value="selected">仅左侧所选语种</option>
+              </select>
+              <button class="btn" id="btn-lib-gen-thumb" style="padding:6px 12px;font-size:12px;" onclick="generateThumbnailsFromLibrary()">🎨 生成/重做封面</button>
+              <span id="lib-action-msg" class="muted"></span>
+            </div>
+          </div>
+          <iframe id="review-frame" src="about:blank"></iframe>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 4: Settings & Models & Voices -->
+    <section id="tab-settings" class="tab">
+      <div class="card">
+        <h3>AI 模型与 API 设置（翻译 / 文案 / 封面识别）</h3>
+        <div class="grid3">
+          <div class="row">
+            <label>AI 服务商</label>
+            <select id="llm-provider" onchange="onProviderChange()">
+              <option value="ollama">本地 Ollama（免费离线）</option>
+              <option value="gemini">Google Gemini API（极速不占显存）</option>
+              <option value="openai_compatible">自定义 OpenAI 兼容 API</option>
+            </select>
+          </div>
+          <div class="row"><label>模型名称</label><input type="text" id="llm-model" placeholder="qwen3.5:27b 或 gemini-3.1-flash-lite"></div>
+          <div class="row"><label>SRT 每批句数</label><input type="text" id="llm-chunk" value="25"></div>
+        </div>
+        <div class="grid2">
+          <div class="row"><label>API Base URL</label><input type="text" id="llm-url"></div>
+          <div class="row">
+            <label>API Key <span class="badge b-miss" id="llm-key-badge">未配置</span></label>
+            <input type="password" id="llm-key" placeholder="留空则保持已保存的 Key">
+          </div>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+          <button class="btn" onclick="saveLLMConfig()">保存 AI 配置</button>
+          <button class="btn secondary" onclick="testLLMConfig()">测试 AI 接口连通</button>
+          <span id="llm-msg" class="muted"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>封面本地化设置（方案 B: Gemini AI 改图 / 方案 A: 模板排版）</h3>
+        <div class="grid3">
+          <div class="row">
+            <label>封面生成模式</label>
+            <select id="thumb-mode">
+              <option value="auto">自动（优先 Gemini 改原封面，无原图时走模板）</option>
+              <option value="gemini_edit">方案 B：Gemini AI 直接改原封面文字</option>
+              <option value="template">方案 A：无字底图 + 模板排版</option>
+            </select>
+          </div>
+          <div class="row"><label>Gemini 图像模型</label><input type="text" id="thumb-model" value="gemini-3.1-flash-image-preview"></div>
+          <div class="row">
+            <label>输出分辨率</label>
+            <select id="thumb-size">
+              <option value="1K">1K（推荐，1280×720 约 $0.067/张）</option>
+              <option value="2K">2K（更高清，约 $0.101/张）</option>
+            </select>
+          </div>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+          <button class="btn" onclick="saveThumbnailConfig()">保存封面设置</button>
+          <span id="thumb-cfg-msg" class="muted"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>音色管理（VoiceRTX 克隆音色库）</h3>
+        <p class="muted" style="margin-top:0;">上传 1–60 秒干声即可添加新音色（支持 .wav/.mp3/.m4a/.mp4，自动转为 24kHz 单声道 WAV）。使用 OmniVoice 引擎时请填写参考录音逐字稿。</p>
+        <div id="voices-manage-list" style="margin-bottom:12px;"></div>
+        <div style="background:var(--surface);padding:12px;border-radius:8px;border:1px solid var(--line);">
+          <div class="grid3">
+            <div class="row"><label>音色名称（英文/数字）</label><input type="text" id="v-add-name" placeholder="例如: neil_en"></div>
+            <div class="row"><label>上传参考音频/视频</label><input type="file" id="v-add-file" accept=".wav,.mp3,.m4a,.flac,.ogg,.mp4"></div>
+            <div class="grid2">
+              <div class="row"><label>截取起点(秒,可选)</label><input type="number" id="v-add-start" step="0.1" placeholder="0"></div>
+              <div class="row"><label>截取终点(秒,可选)</label><input type="number" id="v-add-end" step="0.1" placeholder="留空全长"></div>
+            </div>
+          </div>
+          <div class="row"><label>参考录音逐字稿（OmniVoice / ICL 必填）</label><input type="text" id="v-add-transcript" placeholder="请输入参考音频里说话的完整文字"></div>
+          <div style="display:flex;gap:10px;align-items:center;">
+            <button class="btn" onclick="addVoice()">+ 添加音色</button>
+            <span id="voice-msg" class="muted"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>目标语言管理（按音频模型支持能力）</h3>
+        <div id="configured-langs-list" style="margin-bottom:12px;"></div>
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:end;background:var(--surface);padding:12px;border-radius:8px;border:1px solid var(--line);">
+          <div style="min-width:220px;flex:1;">
+            <label>选择要添加的语言</label>
+            <select id="add-lang-code" onchange="onCatalogLangChange()"></select>
+          </div>
+          <div style="min-width:170px;">
+            <label>配音引擎</label>
+            <select id="add-lang-engine"></select>
+          </div>
+          <div style="min-width:140px;">
+            <label>克隆音色</label>
+            <select id="add-lang-voice"></select>
+          </div>
+          <button class="btn" onclick="addLanguage()">+ 添加语言</button>
+        </div>
+        <div id="lang-msg" class="muted" style="margin-top:8px;"></div>
+      </div>
+
+      <div class="card">
+        <h3>全局路径与 AI 模型存储配置</h3>
+        <div class="grid2">
+          <div class="row">
+            <label>统一输出总路径（NAS / 共享盘）</label>
+            <div style="display:flex;gap:8px;">
+              <input type="text" id="set-out-root">
+              <button class="btn secondary" onclick="testPath('set-out-root')">测试</button>
+            </div>
+          </div>
+          <div class="row">
+            <label>本地高速缓存路径（临时配音切片与媒体缓存）</label>
+            <div style="display:flex;gap:8px;">
+              <input type="text" id="set-cache-root">
+              <button class="btn secondary" onclick="testPath('set-cache-root')">测试</button>
+            </div>
+          </div>
+        </div>
+        <div style="margin-bottom:12px;">
+          <button class="btn" onclick="savePaths()">保存路径配置</button>
+          <span id="paths-msg" class="muted" style="margin-left:10px;"></span>
+        </div>
+        <div class="grid2" style="padding-top:12px;border-top:1px solid var(--line);">
+          <div class="row">
+            <label>AI 模型与运行库存储位置 (models_root) <span id="models-badges"></span></label>
+            <div style="display:flex;gap:8px;">
+              <input type="text" id="set-models-root" placeholder="D:\PublishDeckModels">
+              <button class="btn secondary" onclick="testPath('set-models-root')">测试</button>
+            </div>
+          </div>
+          <div class="row">
+            <label>人声分离模型 (BS-RoFormer)</label>
+            <input type="text" id="set-sep-model" value="model_bs_roformer_ep_317_sdr_12.9755.ckpt">
+          </div>
+        </div>
+        <div>
+          <button class="btn secondary" onclick="saveModelsConfig()">保存模型路径配置</button>
+          <span id="models-msg" class="muted" style="margin-left:10px;"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>YouTube 频道绑定与同步（可勾选启用）</h3>
+        <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px;align-items:center;background:var(--surface);padding:10px 12px;border-radius:8px;border:1px solid var(--line);">
+          <span style="font-size:13px;">OAuth 应用密钥：</span>
+          <span class="badge b-miss" id="yt-secret-badge">未上传</span>
+          <input type="file" id="yt-secret-file" accept=".json" style="width:auto;margin:0;">
+          <button class="btn secondary" onclick="uploadOAuthSecret()">上传 OAuth 密钥 JSON（无需改名）</button>
+          <span class="muted">多个 Google 账号与频道共用这 1 份应用密钥即可，各频道 Token 自动按 channel_id 分开保存。</span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px;align-items:center;">
+          <button class="btn" onclick="bindYouTubeChannel()">+ 授权绑定 YouTube 频道</button>
+          <input type="text" id="new-local-ch" placeholder="或输入本地频道名称" style="width:220px;">
+          <button class="btn secondary" onclick="createLocalChannel()">+ 新建本地频道</button>
+          <span id="yt-bind-msg" class="muted"></span>
+        </div>
+        <div id="channels-manage-list"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let cfg = {};
+    let channelsData = [];
+    let currentEp = { channel_folder: '', episode_folder: '' };
+    let currentLibEp = null;
+    const openJobLogs = new Set();
+    const jobLogScroll = new Map();
+
+    function showTab(name, btn) {
+      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.getElementById('tab-' + name).classList.add('active');
+      if (btn) btn.classList.add('active');
+      if (name === 'jobs') loadJobs();
+      if (name === 'library' || name === 'settings' || name === 'studio') refreshChannels();
+    }
+
+    async function init() {
+      const res = await fetch('/api/config');
+      cfg = await res.json();
+      if (cfg.version) document.getElementById('hdr-ver').textContent = 'v' + cfg.version;
+      const llm = cfg.llm || {};
+      document.getElementById('hdr-model').textContent = `AI: ${llm.provider || 'ollama'} / ${llm.model || cfg.ollama_model}`;
+      document.getElementById('hdr-root').textContent = '总路径: ' + (cfg.output_root || '');
+      document.getElementById('hdr-cache').textContent = '缓存: ' + (cfg.cache_root || '');
+      document.getElementById('hdr-lan').textContent = 'LAN: ' + (cfg.lan_ips[0] || '127.0.0.1');
+      document.getElementById('set-out-root').value = cfg.output_root || '';
+      document.getElementById('set-cache-root').value = cfg.cache_root || '';
+      document.getElementById('llm-provider').value = llm.provider || 'ollama';
+      document.getElementById('llm-url').value = llm.base_url || '';
+      document.getElementById('llm-model').value = llm.model || '';
+      document.getElementById('llm-chunk').value = llm.chunk_size || 25;
+      const th = cfg.thumbnail || {};
+      document.getElementById('thumb-mode').value = th.mode || 'auto';
+      document.getElementById('thumb-model').value = th.gemini_image_model || 'gemini-3.1-flash-image-preview';
+      document.getElementById('thumb-size').value = th.image_size || '1K';
+      const md = cfg.models || {};
+      document.getElementById('set-models-root').value = md.models_root || '';
+      document.getElementById('set-sep-model').value = md.separator_model || 'model_bs_roformer_ep_317_sdr_12.9755.ckpt';
+      document.getElementById('models-badges').innerHTML =
+        `<span class="badge ${md.qwen_ready ? 'b-ok' : 'b-miss'}">Qwen3-TTS</span> ` +
+        `<span class="badge ${md.omni_ready ? 'b-ok' : 'b-miss'}">OmniVoice</span> ` +
+        `<span class="badge ${md.separator_ready ? 'b-ok' : 'b-miss'}">BS-RoFormer</span>`;
+      const kb = document.getElementById('llm-key-badge');
+      kb.className = 'badge ' + (llm.api_key_set ? 'b-ok' : 'b-miss');
+      kb.textContent = llm.api_key_set ? `已保存 (${llm.api_key_masked})` : '未配置';
+      updateSecretBadge(cfg.youtube_secret_exists);
+
+      renderTargetCheckboxes();
+      await loadVoices();
+      await loadLanguageCatalog();
+      await refreshChannels();
+    }
+
+    function renderTargetCheckboxes(langStatus = null) {
+      const wrap = document.getElementById('st-targets');
+      wrap.innerHTML = '';
+      const impSel = document.getElementById('imp-lang');
+      impSel.innerHTML = '';
+      const hasExisting = langStatus && Object.keys(langStatus).length > 0;
+      for (const [code, info] of Object.entries(cfg.languages || {})) {
+        if (code !== 'zh') {
+          const st = hasExisting ? langStatus[code] : null;
+          const isDone = Boolean(st && st.completed);
+          const checked = hasExisting ? (!isDone ? 'checked' : '') : ((code === 'en' || code === 'ja') ? 'checked' : '');
+          const statusTag = isDone
+            ? ` <span class="badge b-ok">✓ 已有成片</span>` + (st.has_thumb ? ` <span class="badge b-ok">✓ 封面</span>` : ` <span class="badge b-miss">缺封面</span>`)
+            : (hasExisting ? ` <span class="badge b-miss">待制作</span>` : '');
+          wrap.innerHTML += `<label class="lang-pill"><input type="checkbox" name="tgt" value="${code}" ${checked}> ${code} (${info.name})${statusTag}</label>`;
+        }
+        impSel.innerHTML += `<option value="${code}">${code}</option>`;
+      }
+    }
+
+    async function refreshChannels() {
+      const res = await fetch('/api/channels');
+      const data = await res.json();
+      channelsData = data.channels || [];
+
+      const sel = document.getElementById('st-channel');
+      const prev = sel.value;
+      const enabledCh = channelsData.filter(c => c.enabled !== false);
+      sel.innerHTML = enabledCh.length
+        ? enabledCh.map(c => `<option value="${c.folder_name}">${c.title} (${c.source})</option>`).join('')
+        : '<option value="DemoChannel">DemoChannel (默认)</option>';
+      if (prev && Array.from(sel.options).some(o => o.value === prev)) sel.value = prev;
+      onChannelChange();
+
+      const mgr = document.getElementById('channels-manage-list');
+      mgr.innerHTML = channelsData.map(c => `
+        <div class="track-row">
+          <div>
+            <input type="checkbox" ${c.enabled !== false ? 'checked' : ''} onchange="toggleChannel('${c.channel_id}', this.checked)">
+            <strong>${c.title}</strong> <span class="muted">(${c.folder_name}) · ${c.source} · 已同步 ${c.synced_episodes.length} 期</span>
+          </div>
+          <div>${c.source === 'youtube' ? `<button class="btn secondary" style="padding:4px 10px;font-size:12px;" onclick="syncChannel('${c.channel_id}')">同步节目库</button>` : ''}</div>
+        </div>
+      `).join('') || '<div class="muted">暂无频道，请绑定 YouTube 频道或新建本地频道</div>';
+
+      const tree = document.getElementById('lib-tree');
+      tree.innerHTML = channelsData.map(c => {
+        const eps = c.local_episodes || [];
+        if (!eps.length) return '';
+        return `
+          <div style="margin-bottom:12px;">
+            <div style="font-weight:700;margin-bottom:6px;color:var(--accent);font-size:13px;"><span class="dot"></span>${c.title}</div>
+            ${eps.map(e => `
+              <button class="side-button" onclick="openEpisode('${c.folder_name}','${e.episode}','${e.episode_dir.replace(/\\/g,'\\\\')}', this)">
+                <strong style="font-size:13px;">${e.episode}</strong>
+                <span class="muted">语种: ${e.languages.join(', ') || '仅素材'}</span>
+              </button>
+            `).join('')}
+          </div>
+        `;
+      }).join('') || `<div class="muted">${data.output_root} 下暂无节目</div>`;
+    }
+
+    function onChannelChange() {
+      const chFolder = document.getElementById('st-channel').value;
+      const ch = channelsData.find(c => c.folder_name === chFolder);
+      const existSel = document.getElementById('st-ep-exist');
+      const items = [];
+      if (ch) {
+        for (const e of (ch.synced_episodes || [])) items.push({ folder: e.episode_folder, label: `[YT] ${e.title} (${e.video_id})`, vid: e.video_id });
+        for (const e of (ch.local_episodes || [])) {
+          if (!items.some(x => x.folder === e.episode)) items.push({ folder: e.episode, label: `[本地] ${e.episode}`, vid: '' });
+        }
+      }
+      existSel.innerHTML = items.length
+        ? items.map(i => `<option value="${i.folder}" data-vid="${i.vid}">${i.label}</option>`).join('')
+        : '<option value="">该频道暂无已有节目</option>';
+      updateEpisodePreview();
+    }
+
+    function onModeChange() {
+      const m = document.getElementById('st-mode').value;
+      document.getElementById('ep-new-wrap').style.display = m === 'new' ? 'block' : 'none';
+      document.getElementById('ep-exist-wrap').style.display = m === 'existing' ? 'block' : 'none';
+      updateEpisodePreview();
+    }
+
+    function updateEpisodePreview() {
+      const ch = document.getElementById('st-channel').value || 'DemoChannel';
+      const m = document.getElementById('st-mode').value;
+      let ep = document.getElementById('st-ep-new').value.trim() || 'EP001';
+      let vid = '';
+      if (m === 'existing') {
+        const sel = document.getElementById('st-ep-exist');
+        ep = sel.value || 'EP001';
+        const opt = sel.options[sel.selectedIndex];
+        vid = opt ? (opt.dataset.vid || '') : '';
+      }
+      document.getElementById('yt-pull-vid').value = vid;
+      document.getElementById('st-path-preview').textContent = `${cfg.output_root}\\${ch}\\${ep}\\`;
+    }
+
+    function renderChecklist(inputs) {
+      const labels = [
+        ['source_srt', '原字幕 source.srt'],
+        ['master_video', '母版视频 master_video.mp4'],
+        ['stem_vo', '人声干声 stem_vo.wav'],
+        ['stem_me', '音乐音效 stem_me.wav'],
+        ['source_meta', '标题简介 source_meta.json'],
+        ['thumb_ref', '原封面参考 thumb_ref.jpg'],
+        ['thumb_base', '封面底图 thumb_base.png'],
+      ];
+      document.getElementById('inputs-checklist').innerHTML = labels.map(([k, txt]) =>
+        `<span class="badge ${inputs[k] ? 'b-ok' : 'b-miss'}">${inputs[k] ? '✓' : '·'} ${txt}</span>`
+      ).join('');
+    }
+
+    function fillFormFromData(d) {
+      if (d.source_meta) {
+        document.getElementById('meta-title').value = d.source_meta.title || '';
+        document.getElementById('meta-tags').value = (d.source_meta.tags || []).join(', ');
+        document.getElementById('meta-desc').value = d.source_meta.description || '';
+        document.getElementById('meta-details').open = true;
+      }
+      if (d.thumb_copy) {
+        document.getElementById('th-badge').value = d.thumb_copy.badge || '';
+        document.getElementById('th-headline').value = d.thumb_copy.headline || '';
+        document.getElementById('th-subtext').value = d.thumb_copy.subtext || '';
+      }
+    }
+
+    async function prepareEpisode() {
+      const ch = document.getElementById('st-channel').value || 'DemoChannel';
+      const m = document.getElementById('st-mode').value;
+      let ep = document.getElementById('st-ep-new').value.trim() || 'EP001';
+      let vid = null;
+      if (m === 'existing') {
+        const sel = document.getElementById('st-ep-exist');
+        ep = sel.value;
+        if (!ep) { alert('请先选择已有节目'); return; }
+        vid = sel.options[sel.selectedIndex]?.dataset?.vid || null;
+      }
+      const res = await fetch('/api/episodes/prepare', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ channel_folder: ch, mode: m, episode_name: ep, video_id: vid })
+      });
+      const d = await res.json();
+      currentEp = { channel_folder: ch, episode_folder: d.episode_folder };
+      document.getElementById('st-path-preview').textContent = d.episode_dir;
+      renderChecklist(d.inputs);
+      renderTargetCheckboxes(d.lang_status);
+      fillFormFromData(d);
+    }
+
+    async function separateVocals() {
+      if (!currentEp.episode_folder) await prepareEpisode();
+      const btn = document.getElementById('btn-sep-vocals');
+      const msg = document.getElementById('sep-msg');
+      btn.disabled = true;
+      msg.textContent = '正在用 BS-RoFormer 分离人声与背景音乐（首次运行会自动下载模型）...';
+      try {
+        const res = await fetch('/api/episodes/separate-vocals', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify(currentEp)
+        });
+        if (!res.ok) { msg.textContent = '分离失败: ' + await res.text(); return; }
+        const d = await res.json();
+        renderChecklist(d.inputs);
+        msg.textContent = '✓ 人声 (stem_vo.wav) 与背景音乐 (stem_me.wav) 分离完成！';
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function inspectResolve() {
+      const res = await fetch('/api/resolve/timeline');
+      const d = await res.json();
+      const infoEl = document.getElementById('resolve-info');
+      const trEl = document.getElementById('resolve-tracks');
+      if (!d.running) {
+        infoEl.innerHTML = `<span style="color:var(--warn);">${d.message || '达芬奇未运行'}</span>`;
+        trEl.innerHTML = '';
+        document.getElementById('btn-resolve-export').style.display = 'none';
+        return;
+      }
+      infoEl.innerHTML = `<strong>${d.project_name}</strong> / ${d.timeline_name} (${d.duration_sec}s, ${d.fps}fps)`;
+      trEl.innerHTML = d.audio_tracks.map(t => `
+        <div class="track-row">
+          <span>A${t.index}: ${t.name}</span>
+          <select class="res-role" data-idx="${t.index}" style="width:150px;padding:4px;">
+            <option value="vo" ${t.role==='vo'?'selected':''}>人声干声 (VO)</option>
+            <option value="me" ${t.role==='me'?'selected':''}>音乐+音效 (M&amp;E)</option>
+            <option value="skip">忽略</option>
+          </select>
+        </div>
+      `).join('');
+      document.getElementById('btn-resolve-export').style.display = 'inline-block';
+    }
+
+    async function exportFromResolve() {
+      if (!currentEp.episode_folder) await prepareEpisode();
+      const vo = [], me = [];
+      document.querySelectorAll('.res-role').forEach(s => {
+        const idx = parseInt(s.dataset.idx);
+        if (s.value === 'vo') vo.push(idx);
+        else if (s.value === 'me') me.push(idx);
+      });
+      const res = await fetch('/api/resolve/export', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ ...currentEp, vo_tracks: vo, me_tracks: me })
+      });
+      if (!res.ok) { alert('导出失败: ' + await res.text()); return; }
+      const d = await res.json();
+      renderChecklist(d.inputs);
+      alert('达芬奇导出完成！已写入本期 inputs 目录。');
+    }
+
+    async function pullFromYouTube(useApi) {
+      if (!currentEp.episode_folder) await prepareEpisode();
+      const vid = document.getElementById('yt-pull-vid').value.trim();
+      if (!vid) { alert('请填写 Video ID'); return; }
+      const ch = channelsData.find(c => c.folder_name === currentEp.channel_folder);
+      const msg = document.getElementById('yt-pull-msg');
+      const b1 = document.getElementById('btn-yt-dl'), b2 = document.getElementById('btn-yt-api');
+      b1.disabled = true; b2.disabled = true;
+      msg.textContent = '正在从 YouTube 拉取（如勾选了视频可能需要一点时间）...';
+      try {
+        const res = await fetch('/api/episodes/pull-youtube', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({
+            ...currentEp,
+            video_id: vid,
+            channel_id: ch ? ch.channel_id : null,
+            lang_code: document.getElementById('yt-pull-lang').value.trim() || 'zh',
+            use_api: useApi,
+            pull_srt: document.getElementById('yt-chk-srt').checked,
+            pull_video: document.getElementById('yt-chk-vid').checked,
+            pull_meta: document.getElementById('yt-chk-meta').checked,
+            pull_thumb_ocr: document.getElementById('yt-chk-thumb').checked,
+            max_height: parseInt(document.getElementById('yt-pull-height').value),
+          })
+        });
+        if (!res.ok) { msg.textContent = '拉取失败: ' + await res.text(); return; }
+        const d = await res.json();
+        renderChecklist(d.inputs);
+        fillFormFromData(d);
+        msg.textContent = '拉取成功：' + (d.pulled || []).join(', ');
+      } finally {
+        b1.disabled = false; b2.disabled = false;
+      }
+    }
+
+    async function extractThumbCopy() {
+      if (!currentEp.episode_folder) await prepareEpisode();
+      const vid = document.getElementById('yt-pull-vid').value.trim() || null;
+      const msg = document.getElementById('yt-pull-msg');
+      msg.textContent = '正在用 AI 模型识别封面大字...';
+      const res = await fetch('/api/episodes/extract-thumb-copy', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ ...currentEp, video_id: vid })
+      });
+      if (!res.ok) { msg.textContent = '识别失败: ' + await res.text(); return; }
+      const d = await res.json();
+      renderChecklist(d.inputs);
+      fillFormFromData(d);
+      msg.textContent = '封面大字识别完成！';
+    }
+
+    async function uploadInputs() {
+      if (!currentEp.episode_folder) await prepareEpisode();
+      const fd = new FormData();
+      fd.append('channel_folder', currentEp.channel_folder);
+      fd.append('episode_folder', currentEp.episode_folder);
+      const map = [['up-srt','source_srt'],['up-video','master_video'],['up-vo','stem_vo'],['up-me','stem_me'],['up-thumb','thumb_base'],['up-thumb-ref','thumb_ref']];
+      for (const [id, field] of map) {
+        const f = document.getElementById(id).files[0];
+        if (f) fd.append(field, f);
+      }
+      const msg = document.getElementById('up-msg');
+      msg.textContent = '上传中...';
+      const res = await fetch('/api/episodes/upload-inputs', { method:'POST', body: fd });
+      if (!res.ok) { msg.textContent = '上传失败: ' + await res.text(); return; }
+      const d = await res.json();
+      renderChecklist(d.inputs);
+      msg.textContent = '上传完成！';
+    }
+
+    async function runEpisodeJob() {
+      if (!currentEp.episode_folder) await prepareEpisode();
+      const targets = Array.from(document.querySelectorAll('input[name="tgt"]:checked')).map(x => x.value);
+      const res = await fetch('/api/episodes/run', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({
+          ...currentEp,
+          source_lang: document.getElementById('st-source').value,
+          targets,
+          meta_title: document.getElementById('meta-title').value,
+          meta_tags: document.getElementById('meta-tags').value,
+          meta_description: document.getElementById('meta-desc').value,
+          thumb_badge: document.getElementById('th-badge').value,
+          thumb_headline: document.getElementById('th-headline').value,
+          thumb_subtext: document.getElementById('th-subtext').value,
+          skip_existing: document.getElementById('st-skip-existing').checked,
+          auto_separate_vocals: document.getElementById('st-auto-sep').checked,
+        })
+      });
+      const msg = document.getElementById('run-msg');
+      if (!res.ok) { msg.textContent = '提交失败: ' + await res.text(); return; }
+      const d = await res.json();
+      msg.textContent = '已入队: ' + d.job_id;
+      showTab('jobs', document.querySelectorAll('.tab-btn')[1]);
+    }
+
+    async function generateThumbnailsFromStudio() {
+      if (!currentEp.episode_folder) await prepareEpisode();
+      const targets = Array.from(document.querySelectorAll('input[name="tgt"]:checked')).map(x => x.value);
+      const btn = document.getElementById('btn-st-gen-thumb');
+      const msg = document.getElementById('run-msg');
+      btn.disabled = true;
+      msg.textContent = '正在生成多语种封面（Gemini 改图 / 模板渲染）...';
+      try {
+        const res = await fetch('/api/episodes/generate-thumbnails', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({
+            ...currentEp,
+            source_lang: document.getElementById('st-source').value,
+            targets,
+            force: true,
+            video_id: document.getElementById('yt-pull-vid').value.trim() || null,
+            thumb_badge: document.getElementById('th-badge').value,
+            thumb_headline: document.getElementById('th-headline').value,
+            thumb_subtext: document.getElementById('th-subtext').value,
+          })
+        });
+        if (!res.ok) { msg.textContent = '封面生成失败: ' + await res.text(); return; }
+        const d = await res.json();
+        renderChecklist(d.inputs);
+        renderTargetCheckboxes(d.lang_status);
+        msg.textContent = `✓ 封面已生成 (${d.mode_used}): ${(d.generated || []).join(', ')}`;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function onJobLogToggle(jobId, el) {
+      if (el.open) openJobLogs.add(jobId);
+      else openJobLogs.delete(jobId);
+    }
+
+    async function loadJobs() {
+      document.querySelectorAll('#jobs-list details[data-job-id]').forEach(el => {
+        const pre = el.querySelector('pre');
+        if (el.open && pre) jobLogScroll.set(el.dataset.jobId, pre.scrollTop);
+      });
+      const res = await fetch('/api/jobs');
+      const jobs = await res.json();
+      document.getElementById('jobs-list').innerHTML = jobs.map(j => {
+        const isOpen = openJobLogs.has(j.job_id) ? 'open' : '';
+        return `
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div><strong>${j.channel} / ${j.episode}</strong> <span class="badge b-${j.status}">${j.status}</span> <span class="muted">[${j.stage}] 来自 ${j.submitted_by}</span></div>
+            <div class="muted">${j.episode_dir}</div>
+          </div>
+          <div style="margin-top:6px;font-size:13px;">${j.message}</div>
+          <details data-job-id="${j.job_id}" ${isOpen} ontoggle="onJobLogToggle('${j.job_id}', this)" style="margin-top:8px;">
+            <summary style="cursor:pointer;font-size:12px;color:var(--muted);">查看日志 (${j.logs.length})</summary>
+            <pre>${j.logs.join('\n')}</pre>
+          </details>
+        </div>
+      `;
+      }).join('') || '<div class="card">暂无任务</div>';
+
+      document.querySelectorAll('#jobs-list details[data-job-id]').forEach(el => {
+        if (el.open && jobLogScroll.has(el.dataset.jobId)) {
+          const pre = el.querySelector('pre');
+          if (pre) pre.scrollTop = jobLogScroll.get(el.dataset.jobId);
+        }
+      });
+    }
+
+    function openEpisode(ch, ep, epDir, btn) {
+      document.querySelectorAll('#lib-tree .side-button').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      currentLibEp = { channel_folder: ch, episode_folder: ep };
+      document.getElementById('lib-preview-head').textContent = `${ch} / ${ep} — ${epDir}`;
+      document.getElementById('lib-action-msg').textContent = '';
+      document.getElementById('review-frame').src = `/review/${encodeURIComponent(ch)}/${encodeURIComponent(ep)}/review_board.html?t=${Date.now()}`;
+    }
+
+    async function generateThumbnailsFromLibrary() {
+      if (!currentLibEp) { alert('请先在左侧选择一期节目'); return; }
+      const scope = document.getElementById('lib-thumb-scope').value;
+      const targets = scope === 'selected' ? [document.getElementById('imp-lang').value] : [];
+      const btn = document.getElementById('btn-lib-gen-thumb');
+      const msg = document.getElementById('lib-action-msg');
+      btn.disabled = true;
+      msg.textContent = '正在生成多语种封面...';
+      try {
+        const res = await fetch('/api/episodes/generate-thumbnails', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({ ...currentLibEp, targets, force: true })
+        });
+        if (!res.ok) { msg.textContent = '生成失败: ' + await res.text(); return; }
+        const d = await res.json();
+        msg.textContent = `✓ 已生成 (${d.mode_used}): ${(d.generated || []).join(', ')}`;
+        document.getElementById('review-frame').src = `/review/${encodeURIComponent(currentLibEp.channel_folder)}/${encodeURIComponent(currentLibEp.episode_folder)}/review_board.html?t=${Date.now()}`;
+        refreshChannels();
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function importToResolve() {
+      if (!currentLibEp) { alert('请先在左侧选择一期节目'); return; }
+      const lang = document.getElementById('imp-lang').value;
+      const res = await fetch('/api/resolve/import', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ ...currentLibEp, lang_code: lang })
+      });
+      if (!res.ok) { alert('回导失败: ' + await res.text()); return; }
+      const d = await res.json();
+      alert(`已成功回导达芬奇时间线：${d.timeline}`);
+    }
+
+    function onProviderChange() {
+      const p = document.getElementById('llm-provider').value;
+      if (p === 'gemini') {
+        document.getElementById('llm-url').value = 'https://generativelanguage.googleapis.com/v1beta/openai';
+        document.getElementById('llm-model').value = 'gemini-3.1-flash-lite';
+        document.getElementById('llm-chunk').value = '80';
+      } else if (p === 'ollama') {
+        document.getElementById('llm-url').value = 'http://127.0.0.1:11434';
+        document.getElementById('llm-model').value = 'qwen3.5:27b';
+        document.getElementById('llm-chunk').value = '25';
+      }
+    }
+
+    async function saveLLMConfig() {
+      const msg = document.getElementById('llm-msg');
+      const res = await fetch('/api/config/llm', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({
+          provider: document.getElementById('llm-provider').value,
+          base_url: document.getElementById('llm-url').value,
+          model: document.getElementById('llm-model').value,
+          api_key: document.getElementById('llm-key').value,
+          chunk_size: parseInt(document.getElementById('llm-chunk').value) || 25,
+        })
+      });
+      if (!res.ok) { msg.textContent = '保存失败: ' + await res.text(); return; }
+      const d = await res.json();
+      document.getElementById('hdr-model').textContent = `AI: ${d.provider} / ${d.model}`;
+      document.getElementById('llm-key').value = '';
+      msg.textContent = '✓ AI 配置已保存！';
+    }
+
+    async function testLLMConfig() {
+      const msg = document.getElementById('llm-msg');
+      msg.textContent = '正在测试连通性...';
+      const res = await fetch('/api/config/llm/test', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({
+          provider: document.getElementById('llm-provider').value,
+          base_url: document.getElementById('llm-url').value,
+          model: document.getElementById('llm-model').value,
+          api_key: document.getElementById('llm-key').value,
+        })
+      });
+      if (!res.ok) { msg.textContent = '测试失败: ' + await res.text(); return; }
+      const d = await res.json();
+      msg.textContent = `✓ 连通成功 (${d.provider} / ${d.model}，耗时 ${d.latency_ms} ms)`;
+    }
+
+    async function saveThumbnailConfig() {
+      const msg = document.getElementById('thumb-cfg-msg');
+      const res = await fetch('/api/config/thumbnail', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({
+          mode: document.getElementById('thumb-mode').value,
+          gemini_image_model: document.getElementById('thumb-model').value,
+          image_size: document.getElementById('thumb-size').value,
+        })
+      });
+      if (!res.ok) { msg.textContent = '保存失败: ' + await res.text(); return; }
+      const d = await res.json();
+      msg.textContent = `✓ 封面设置已保存 (${d.mode} / ${d.gemini_image_model} / ${d.image_size})`;
+    }
+
+    async function saveModelsConfig() {
+      const msg = document.getElementById('models-msg');
+      const res = await fetch('/api/config/models', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({
+          models_root: document.getElementById('set-models-root').value,
+          separator_model: document.getElementById('set-sep-model').value,
+        })
+      });
+      if (!res.ok) { msg.textContent = '保存失败: ' + await res.text(); return; }
+      msg.textContent = '✓ 模型路径配置已保存！';
+      await loadVoices();
+      await loadLanguageCatalog();
+    }
+
+    async function loadVoices() {
+      const res = await fetch('/api/voices');
+      const data = await res.json();
+      const el = document.getElementById('voices-manage-list');
+      const voices = data.voices || [];
+      el.innerHTML = voices.map(v => `
+        <div class="track-row" style="align-items:flex-start;flex-direction:column;">
+          <div style="display:flex;justify-content:space-between;align-items:center;width:100%;flex-wrap:wrap;gap:8px;">
+            <div><strong>${v.name}</strong> <span class="badge b-ok">${v.duration_sec}s · ${v.sample_rate}Hz</span> <span class="badge ${v.has_transcript ? 'b-ok' : 'b-miss'}">${v.has_transcript ? '支持 ICL/OmniVoice' : '仅 X-Vector'}</span></div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <audio controls src="${v.audio_url}?t=${Date.now()}" style="height:30px;"></audio>
+              <button class="btn danger" style="padding:4px 10px;font-size:12px;" onclick="deleteVoice('${v.name}')">删除</button>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;width:100%;margin-top:6px;">
+            <input type="text" id="vt-${v.name}" value="${(v.transcript || '').replace(/"/g, '&quot;')}" placeholder="参考录音逐字稿">
+            <button class="btn secondary" style="white-space:nowrap;padding:5px 10px;font-size:12px;" onclick="saveVoiceTranscript('${v.name}')">保存逐字稿</button>
+          </div>
+        </div>
+      `).join('') || `<div class="muted">目录 ${data.voices_dir} 下暂无音色，请在下方上传添加。</div>`;
+    }
+
+    async function addVoice() {
+      const name = document.getElementById('v-add-name').value.trim();
+      const file = document.getElementById('v-add-file').files[0];
+      const msg = document.getElementById('voice-msg');
+      if (!name || !file) { msg.textContent = '请填写音色名称并选择音频文件'; return; }
+      const fd = new FormData();
+      fd.append('name', name);
+      fd.append('transcript', document.getElementById('v-add-transcript').value);
+      const st = document.getElementById('v-add-start').value.trim();
+      const en = document.getElementById('v-add-end').value.trim();
+      if (st) fd.append('trim_start', st);
+      if (en) fd.append('trim_end', en);
+      fd.append('audio', file);
+      msg.textContent = '正在转换并校验音色...';
+      const res = await fetch('/api/voices', { method:'POST', body: fd });
+      if (!res.ok) { msg.textContent = '添加失败: ' + await res.text(); return; }
+      document.getElementById('v-add-name').value = '';
+      document.getElementById('v-add-file').value = '';
+      document.getElementById('v-add-transcript').value = '';
+      msg.textContent = '✓ 音色添加成功！';
+      await loadVoices();
+      await loadLanguageCatalog();
+    }
+
+    async function saveVoiceTranscript(name) {
+      const txt = document.getElementById('vt-' + name).value;
+      const res = await fetch(`/api/voices/${encodeURIComponent(name)}`, {
+        method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ transcript: txt })
+      });
+      if (!res.ok) { alert('保存失败: ' + await res.text()); return; }
+      await loadVoices();
+    }
+
+    async function deleteVoice(name) {
+      if (!confirm(`确定删除音色 ${name}？`)) return;
+      const res = await fetch(`/api/voices/${encodeURIComponent(name)}`, { method:'DELETE' });
+      if (!res.ok) { alert('删除失败: ' + await res.text()); return; }
+      await loadVoices();
+      await loadLanguageCatalog();
+    }
+
+    let catalogList = [];
+    async function loadLanguageCatalog() {
+      const res = await fetch('/api/languages/catalog');
+      const data = await res.json();
+      catalogList = data.catalog || [];
+      cfg.languages = data.configured || cfg.languages;
+      renderTargetCheckboxes();
+
+      const voices = data.voices || ['ruina'];
+      const listEl = document.getElementById('configured-langs-list');
+      listEl.innerHTML = Object.entries(data.configured || {}).map(([code, c]) => `
+        <div class="track-row">
+          <div><strong>${code}</strong> (${c.name}) · 引擎: <span class="badge b-ok">${c.tts_engine}</span></div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <select style="width:130px;padding:4px;" onchange="changeLangVoice('${code}', '${c.tts_engine}', this.value)">
+              ${voices.map(v => `<option value="${v}" ${v===c.voice?'selected':''}>${v}</option>`).join('')}
+            </select>
+            <button class="btn danger" style="padding:3px 10px;font-size:12px;" onclick="removeLanguage('${code}')">删除</button>
+          </div>
+        </div>
+      `).join('');
+
+      const qwenGroup = catalogList.filter(x => x.supported_engines.includes('qwen')).map(x => `<option value="${x.code}">${x.code} - ${x.label_zh} (${x.name})</option>`).join('');
+      const omniGroup = catalogList.filter(x => !x.supported_engines.includes('qwen')).map(x => `<option value="${x.code}">${x.code} - ${x.label_zh} (${x.name})</option>`).join('');
+      document.getElementById('add-lang-code').innerHTML = `<optgroup label="Qwen3-TTS 原生支持（10语种）">${qwenGroup}</optgroup><optgroup label="OmniVoice 扩展支持（多语种+原生调速）">${omniGroup}</optgroup>`;
+      document.getElementById('add-lang-voice').innerHTML = voices.map(v => `<option value="${v}">${v}</option>`).join('');
+      onCatalogLangChange();
+    }
+
+    async function changeLangVoice(code, engine, voice) {
+      await fetch('/api/languages', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ code, tts_engine: engine, voice })
+      });
+      await loadLanguageCatalog();
+    }
+
+    function onCatalogLangChange() {
+      const code = document.getElementById('add-lang-code').value;
+      const item = catalogList.find(x => x.code === code);
+      if (!item) return;
+      document.getElementById('add-lang-engine').innerHTML = item.supported_engines.map(e =>
+        `<option value="${e}" ${e===item.default_engine?'selected':''}>${e === 'qwen' ? 'Qwen3-TTS (快)' : 'OmniVoice (支持调速)'}</option>`
+      ).join('');
+    }
+
+    async function addLanguage() {
+      const msg = document.getElementById('lang-msg');
+      const res = await fetch('/api/languages', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({
+          code: document.getElementById('add-lang-code').value,
+          tts_engine: document.getElementById('add-lang-engine').value,
+          voice: document.getElementById('add-lang-voice').value,
+        })
+      });
+      if (!res.ok) { msg.textContent = '添加失败: ' + await res.text(); return; }
+      msg.textContent = '✓ 已添加并保存到 languages.yaml！';
+      await loadLanguageCatalog();
+    }
+
+    async function removeLanguage(code) {
+      const res = await fetch(`/api/languages/${encodeURIComponent(code)}`, { method:'DELETE' });
+      if (!res.ok) { alert('删除失败: ' + await res.text()); return; }
+      await loadLanguageCatalog();
+    }
+
+    async function testPath(inputId) {
+      const p = document.getElementById(inputId).value.trim();
+      const res = await fetch('/api/paths/test', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ path: p }) });
+      const d = await res.json();
+      alert(`路径: ${d.path}\n存在: ${d.exists}\n可写: ${d.writable}`);
+    }
+
+    async function savePaths() {
+      const res = await fetch('/api/config/paths', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({
+          output_root: document.getElementById('set-out-root').value,
+          cache_root: document.getElementById('set-cache-root').value,
+          create_if_missing: true,
+        })
+      });
+      const msg = document.getElementById('paths-msg');
+      if (!res.ok) { msg.textContent = '保存失败: ' + await res.text(); return; }
+      const d = await res.json();
+      cfg.output_root = d.output_root;
+      cfg.cache_root = d.cache_root;
+      document.getElementById('hdr-root').textContent = '总路径: ' + d.output_root;
+      document.getElementById('hdr-cache').textContent = '缓存: ' + d.cache_root;
+      msg.textContent = '✓ 已保存！';
+      updateEpisodePreview();
+    }
+
+    function updateSecretBadge(exists) {
+      const b = document.getElementById('yt-secret-badge');
+      b.className = 'badge ' + (exists ? 'b-ok' : 'b-miss');
+      b.textContent = exists ? '✓ 已配置' : '未上传';
+    }
+
+    async function uploadOAuthSecret() {
+      const f = document.getElementById('yt-secret-file').files[0];
+      const msg = document.getElementById('yt-bind-msg');
+      if (!f) { msg.textContent = '请先选择从 Google Cloud 下载的 JSON 文件'; return; }
+      const fd = new FormData();
+      fd.append('file', f);
+      const res = await fetch('/api/youtube/upload-secret', { method:'POST', body: fd });
+      if (!res.ok) { msg.textContent = '上传失败: ' + await res.text(); return; }
+      updateSecretBadge(true);
+      msg.textContent = '✓ OAuth 密钥已上传并验证通过，现在可以点击「+ 授权绑定 YouTube 频道」了！';
+    }
+
+    async function bindYouTubeChannel() {
+      const msg = document.getElementById('yt-bind-msg');
+      msg.textContent = '请在弹出的浏览器窗口完成 Google 授权...';
+      const res = await fetch('/api/youtube/bind-channel', { method:'POST' });
+      if (!res.ok) { msg.textContent = '绑定失败: ' + await res.text(); return; }
+      const d = await res.json();
+      msg.textContent = `✓ 已绑定频道: ${d.title}`;
+      refreshChannels();
+    }
+
+    async function createLocalChannel() {
+      const title = document.getElementById('new-local-ch').value.trim();
+      const msg = document.getElementById('yt-bind-msg');
+      if (!title) { msg.textContent = '请输入本地频道名称'; return; }
+      const res = await fetch('/api/channels/local', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ title }) });
+      if (!res.ok) { msg.textContent = '新建失败: ' + await res.text(); return; }
+      document.getElementById('new-local-ch').value = '';
+      msg.textContent = `✓ 已新建本地频道: ${title}`;
+      refreshChannels();
+    }
+
+    async function toggleChannel(channelId, enabled) {
+      await fetch('/api/channels/toggle', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ channel_id: channelId, enabled }) });
+      refreshChannels();
+    }
+
+    async function syncChannel(channelId) {
+      const res = await fetch('/api/youtube/sync-channel', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ channel_id: channelId }) });
+      if (!res.ok) { alert('同步失败: ' + await res.text()); return; }
+      const d = await res.json();
+      alert(`同步完成，共 ${d.episode_count} 期节目`);
+      refreshChannels();
+    }
+
+    setInterval(() => { if (document.getElementById('tab-jobs').classList.contains('active')) loadJobs(); }, 2500);
+    init();
+  </script>
+</body>
+</html>

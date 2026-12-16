@@ -1,0 +1,125 @@
+languages:
+  zh:
+    name: Chinese
+    voice_rtx_lang: Chinese
+    youtube_code: zh-Hans
+    tts_engine: qwen
+    voice: ruina
+    tts_mode: icl
+    default_speed: 1.0
+    max_line_sec: 18
+    subtitle_max_chars: 18
+    word_segmenter: null
+    aligner_lang: cmn
+    thumb_font: fonts/NotoSansSC-Black.ttf
+    thumb_font_fallbacks:
+    - C:\Windows\Fonts\msyhbd.ttc
+    - C:\Windows\Fonts\NotoSansSC-VF.ttf
+    style_hint: 自然口语化中文旁白，节奏紧凑，保留专业术语
+    pronunciation_map: {}
+  ja:
+    name: Japanese
+    voice_rtx_lang: Japanese
+    youtube_code: ja
+    tts_engine: qwen
+    voice: ruina
+    tts_mode: x
+    default_speed: 1.0
+    max_line_sec: 18
+    subtitle_max_chars: 18
+    word_segmenter: null
+    aligner_lang: jpn
+    thumb_font: fonts/NotoSansJP-Black.ttf
+    thumb_font_fallbacks:
+    - C:\Windows\Fonts\YuGothB.ttc
+    style_hint: 自然でテンポの良い話し言葉。漢字を優先して使い、不自然な直訳を避ける
+    pronunciation_map:
+      鴨川: かもがわ
+  en:
+    name: English
+    voice_rtx_lang: English
+    youtube_code: en
+    tts_engine: qwen
+    voice: ruina
+    tts_mode: x
+    default_speed: 1.0
+    max_line_sec: 18
+    subtitle_max_chars: 42
+    word_segmenter: null
+    aligner_lang: eng
+    thumb_font: fonts/Montserrat-ExtraBold.ttf
+    thumb_font_fallbacks:
+    - C:\Windows\Fonts\impact.ttf
+    - C:\Windows\Fonts\arialbd.ttf
+    style_hint: Conversational, punchy YouTube narration; concise phrasing to fit
+      time slots
+    pronunciation_map: {}
+  ko:
+    name: Korean
+    voice_rtx_lang: Korean
+    youtube_code: ko
+    tts_engine: qwen
+    voice: ruina
+    tts_mode: x
+    default_speed: 1.0
+    max_line_sec: 18
+    subtitle_max_chars: 20
+    word_segmenter: null
+    aligner_lang: kor
+    thumb_font: fonts/NotoSansKR-Black.ttf
+    thumb_font_fallbacks:
+    - C:\Windows\Fonts\malgunbd.ttf
+    style_hint: 자연스러운 구어체 유튜브 내레이션, 간결하고 리듬감 있게 번역
+    pronunciation_map: {}
+  es:
+    name: Spanish
+    voice_rtx_lang: Spanish
+    youtube_code: es
+    tts_engine: qwen
+    voice: ruina
+    tts_mode: x
+    default_speed: 1.0
+    max_line_sec: 18
+    subtitle_max_chars: 42
+    word_segmenter: null
+    aligner_lang: spa
+    thumb_font: fonts/Montserrat-ExtraBold.ttf
+    thumb_font_fallbacks:
+    - C:\Windows\Fonts\arialbd.ttf
+    - C:\Windows\Fonts\impact.ttf
+    style_hint: Español neutro y natural para YouTube, ritmo ágil y directo
+    pronunciation_map: {}
+  th:
+    name: Thai
+    voice_rtx_lang: Thai
+    youtube_code: th
+    tts_engine: omnivoice
+    voice: ruina
+    tts_mode: icl
+    default_speed: 1.0
+    max_line_sec: 18
+    subtitle_max_chars: 38
+    word_segmenter: null
+    aligner_lang: tha
+    thumb_font: fonts/NotoSansThai-ExtraBold.ttf
+    thumb_font_fallbacks:
+    - C:\Windows\Fonts\tahomabd.ttf
+    style_hint: ภาษาพูดที่เป็นธรรมชาติ กระชับ เหมาะกับวิดีโอ YouTube
+    pronunciation_map: {}
+  vi:
+    name: Vietnamese
+    voice_rtx_lang: Vietnamese
+    youtube_code: vi
+    tts_engine: omnivoice
+    voice: ruina
+    tts_mode: icl
+    default_speed: 1.0
+    max_line_sec: 18
+    subtitle_max_chars: 42
+    word_segmenter: null
+    aligner_lang: vie
+    thumb_font: fonts/Montserrat-ExtraBold.ttf
+    thumb_font_fallbacks:
+    - C:\Windows\Fonts\arialbd.ttf
+    style_hint: Tiếng Việt tự nhiên, súc tích, phù hợp lời bình YouTube
+    pronunciation_map: {}

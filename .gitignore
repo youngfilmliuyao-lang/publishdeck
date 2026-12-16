@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+.pytest_cache/
+projects/
+samples/out/
+samples/phase2_out/
+samples/phase3_out/
+samples/full_bundle/
+config/settings.yaml
+config/youtube_client_secret.json
+config/youtube_token.json
+config/youtube_tokens/
+config/llm_secrets.json
+dist/
+build/
+*.exe

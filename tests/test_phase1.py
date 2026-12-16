@@ -1,0 +1,123 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import srt
+
+from yt_autodub.config import load_languages, load_settings
+from yt_autodub.srt_translator import translate_srt_file
+from yt_autodub.yt_copy_translator import YouTubeMetadata, validate_yt_copy
+
+
+class _MockOllamaClient:
+    def __init__(self, responses: list[dict]) -> None:
+        self._responses = list(responses)
+        self.calls = 0
+
+    def chat_json(self, system_prompt: str, user_prompt: str, **kwargs) -> dict:
+        resp = self._responses[self.calls]
+        self.calls += 1
+        return resp
+
+
+def test_load_configs() -> None:
+    settings = load_settings("config/settings.yaml")
+    assert settings.ollama.model == "qwen3.5:27b"
+    assert settings.paths.ollama_models_dir == r"D:\OllamaModels"
+
+    langs = load_languages("config/languages.yaml")
+    assert {"zh", "ja", "en", "ko", "es"}.issubset(set(langs.languages.keys()))
+    assert langs.languages["ja"].voice_rtx_lang == "Japanese"
+    assert langs.languages["ja"].pronunciation_map["鴨川"] == "かもがわ"
+
+
+def test_srt_translation_preserves_timestamps_and_pronunciation_map(tmp_path: Path) -> None:
+    langs = load_languages("config/languages.yaml")
+    ja_cfg = langs.languages["ja"]
+
+    src_srt = tmp_path / "src.srt"
+    src_srt.write_text(
+        "1\n00:00:00,000 --> 00:00:03,500\n去鴨川散步\n\n2\n00:00:04,000 --> 00:00:07,000\n今天天气真好\n",
+        encoding="utf-8",
+    )
+
+    # First call misses ID 2; second call retries ONLY ID 2.
+    mock_client = _MockOllamaClient(
+        [
+            {"items": [{"id": 1, "text": "鴨川へ散歩に行く"}]},
+            {"items": [{"id": 2, "text": "今日はいい天気ですね"}]},
+        ]
+    )
+
+    srt_out, seg_out = translate_srt_file(
+        srt_path=src_srt,
+        source_lang="zh",
+        target_lang_code="ja",
+        target_cfg=ja_cfg,
+        client=mock_client,  # type: ignore[arg-type]
+        out_dir=tmp_path / "out",
+    )
+
+    assert mock_client.calls == 2
+    cues = list(srt.parse(srt_out.read_text(encoding="utf-8")))
+    assert len(cues) == 2
+    assert cues[0].index == 1
+    assert cues[0].content == "鴨川へ散歩に行く"
+    assert cues[0].start.total_seconds() == 0.0
+    assert cues[0].end.total_seconds() == 3.5
+
+    segs = json.loads(seg_out.read_text(encoding="utf-8"))
+    assert segs[0]["subtitle_text"] == "鴨川へ散歩に行く"
+    assert segs[0]["tts_text"] == "かもがわへ散歩に行く"
+
+
+def test_validate_yt_copy_rules() -> None:
+    source = YouTubeMetadata(
+        title="原标题",
+        description="00:00 Intro\n01:15 Main\nhttps://example.com/gear",
+        tags=["tag1", "tag2"],
+        hashtags=["#Test"],
+    )
+
+    valid = YouTubeMetadata(
+        title="Valid Title",
+        description="00:00 Intro\n01:15 Main\nhttps://example.com/gear",
+        tags=["tag1", "tag2"],
+        hashtags=["#Test"],
+    )
+    assert validate_yt_copy(source, valid) == []
+
+    invalid = YouTubeMetadata(
+        title="x" * 101,
+        description="00:00 Intro\nNo second timestamp or url",
+        tags=["a" * 300, "b" * 250],
+        hashtags=[],
+    )
+    errors = validate_yt_copy(source, invalid)
+    assert len(errors) == 4
+
+
+def test_translate_yt_copy_normalizes_string_tags() -> None:
+    from yt_autodub.config import LanguageConfig
+    from yt_autodub.yt_copy_translator import translate_yt_copy
+
+    class _FakeClient:
+        def chat_json(self, **kw):
+            return {
+                "title": "Localized Title",
+                "description": "00:00 Intro\n01:15 Main\nhttps://example.com/gear",
+                "tags": "tag one, tag two, tag three",
+                "hashtags": "#a #b",
+            }
+
+    source = YouTubeMetadata(
+        title="原标题",
+        description="00:00 Intro\n01:15 Main\nhttps://example.com/gear",
+        tags=["原标签"],
+        hashtags=["#原"],
+    )
+    cfg = LanguageConfig(name="English", voice_rtx_lang="english", youtube_code="en")
+    out = translate_yt_copy(source, "zh", "en", cfg, _FakeClient())  # type: ignore[arg-type]
+    assert out.tags == ["tag one", "tag two", "tag three"]
+    assert out.hashtags == ["#a", "#b"]

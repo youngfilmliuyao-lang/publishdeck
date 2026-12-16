@@ -1,0 +1,55 @@
+width: 1280
+height: 720
+scrim_left_alpha: 155
+
+slots:
+  badge:
+    x: 64
+    y: 56
+    width: 460
+    height: 76
+    align: "left"
+    valign: "middle"
+    max_font_size: 46
+    min_font_size: 24
+    max_lines: 1
+    max_chars_hint: 12
+    fill: "#111111"
+    bg_pill_color: [255, 214, 10, 245]
+    bg_pill_padding: [22, 12]
+    bg_pill_radius: 14
+
+  headline:
+    x: 64
+    y: 175
+    width: 760
+    height: 320
+    align: "left"
+    valign: "middle"
+    max_font_size: 118
+    min_font_size: 42
+    max_lines: 2
+    max_chars_hint: 14
+    line_spacing: 12
+    fill: "#FFFFFF"
+    stroke_color: "#000000"
+    stroke_width: 8
+    shadow_color: [0, 0, 0, 190]
+    shadow_offset: [6, 8]
+    shadow_blur: 10
+
+  subtext:
+    x: 64
+    y: 545
+    width: 760
+    height: 96
+    align: "left"
+    valign: "middle"
+    max_font_size: 46
+    min_font_size: 24
+    max_lines: 1
+    max_chars_hint: 20
+    fill: "#FFFFFF"
+    bg_pill_color: [220, 38, 38, 235]
+    bg_pill_padding: [22, 14]
+    bg_pill_radius: 12
