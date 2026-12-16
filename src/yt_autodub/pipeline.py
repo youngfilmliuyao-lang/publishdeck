@@ -50,10 +50,35 @@ class EpisodeJobSpec(BaseModel):
     auto_separate_vocals: bool = False
 
 
+def _write_mix_meta(
+    lang_dir: Path,
+    code: str,
+    me_wav: Path | None,
+    bgm_wav: Path | None,
+    sfx_wav: Path | None,
+) -> None:
+    has_bg = any(p is not None and p.exists() for p in (me_wav, bgm_wav, sfx_wav))
+    (lang_dir / f"mix_meta_{code}.json").write_text(
+        json.dumps(
+            {
+                "has_bgm_sfx": has_bg,
+                "me_wav": str(me_wav) if me_wav else None,
+                "bgm_wav": str(bgm_wav) if bgm_wav else None,
+                "sfx_wav": str(sfx_wav) if sfx_wav else None,
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+
 def inspect_episode_language_status(episode_dir: str | Path) -> dict[str, dict[str, bool]]:
     root = Path(episode_dir)
     if not root.exists():
         return {}
+    inputs_dir = root / "inputs"
+    bg_stems = [p for p in (inputs_dir / "stem_me.wav", inputs_dir / "stem_bgm.wav", inputs_dir / "stem_sfx.wav") if p.exists()]
     status: dict[str, dict[str, bool]] = {}
     for d in sorted(root.iterdir()):
         if not d.is_dir() or d.name == "inputs" or d.name.startswith((".", "#", "@")):
@@ -61,12 +86,32 @@ def inspect_episode_language_status(episode_dir: str | Path) -> dict[str, dict[s
         code = d.name
         has_srt = (d / f"final_{code}.srt").exists()
         has_video = (d / f"final_{code}.mp4").exists()
+        mix_wav = d / f"final_mix_{code}.wav"
+        has_mix = mix_wav.exists()
+        mix_meta_file = d / f"mix_meta_{code}.json"
+        if mix_meta_file.exists():
+            try:
+                has_bgm_sfx = bool(json.loads(mix_meta_file.read_text(encoding="utf-8")).get("has_bgm_sfx", False))
+            except Exception:
+                has_bgm_sfx = False
+        elif not bg_stems:
+            has_bgm_sfx = False
+        else:
+            ref_out = mix_wav if has_mix else (d / f"final_{code}.mp4")
+            if ref_out.exists():
+                out_mtime = ref_out.stat().st_mtime
+                oldest_bg = min(p.stat().st_mtime for p in bg_stems)
+                has_bgm_sfx = out_mtime >= oldest_bg
+            else:
+                has_bgm_sfx = False
         status[code] = {
             "has_segments": (d / f"segments_{code}.json").exists(),
             "has_meta": (d / f"meta_yt_{code}.json").exists(),
             "has_dub": (d / f"dub_aligned_{code}.wav").exists() and (d / f"dub_manifest_{code}.json").exists(),
             "has_srt": has_srt,
             "has_vtt": (d / f"final_{code}.vtt").exists(),
+            "has_mix": has_mix,
+            "has_bgm_sfx": has_bgm_sfx,
             "has_video": has_video,
             "has_thumb": (d / f"thumb_{code}.png").exists(),
             "completed": has_video and has_srt,
@@ -293,6 +338,7 @@ def execute_episode_pipeline(
                     bgm_wav=spec.bgm_wav,
                     me_wav=spec.me_wav,
                 )
+                _write_mix_meta(lang_dir, code, spec.me_wav, spec.bgm_wav, spec.sfx_wav)
                 mux_video_audio(
                     master_video=spec.master_video,
                     mix_wav=mix_wav,
@@ -553,6 +599,7 @@ def remix_episode_audio(
             bgm_wav=bgm_wav,
             me_wav=me_wav,
         )
+        _write_mix_meta(lang_dir, code, me_wav, bgm_wav, sfx_wav)
         mux_video_audio(
             master_video=master_video,
             mix_wav=mix_wav,

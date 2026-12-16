@@ -413,6 +413,11 @@ def test_pipeline_incremental_skip_existing(tmp_path: Path, monkeypatch: pytest.
 
     st = inspect_episode_language_status(ep_dir)
     assert st["en"]["completed"] is True
+    assert st["en"]["has_bgm_sfx"] is False
+
+    # Simulate mix_meta_en.json with has_bgm_sfx=True
+    (en_dir / "mix_meta_en.json").write_text(json.dumps({"has_bgm_sfx": True}), encoding="utf-8")
+    assert inspect_episode_language_status(ep_dir)["en"]["has_bgm_sfx"] is True
 
     called_langs: list[str] = []
     monkeypatch.setattr(pl, "probe_duration", lambda p: 2.0)

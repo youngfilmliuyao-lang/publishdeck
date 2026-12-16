@@ -208,6 +208,21 @@ def build_review_board(
         else:
             qa_badge = f"<span class='badge err'>QA {len(qa_errors)} ERR</span>"
 
+        mix_meta_file = sub / f"mix_meta_{code}.json"
+        has_bgm_sfx = False
+        if mix_meta_file.exists():
+            try:
+                has_bgm_sfx = bool(json.loads(mix_meta_file.read_text(encoding="utf-8")).get("has_bgm_sfx", False))
+            except Exception:
+                has_bgm_sfx = False
+        else:
+            inp_dir = root / "inputs"
+            bg_stems = [p for p in (inp_dir / "stem_me.wav", inp_dir / "stem_bgm.wav", inp_dir / "stem_sfx.wav") if p.exists()]
+            ref_out = mix_wav if mix_wav.exists() else final_mp4
+            if bg_stems and ref_out.exists():
+                has_bgm_sfx = ref_out.stat().st_mtime >= min(p.stat().st_mtime for p in bg_stems)
+        mix_badge = "<span class='badge ok'>✓ 含音乐音效</span>" if has_bgm_sfx else "<span class='badge warn'>仅干声</span>"
+
         # Manifest stats
         manifest_line = ""
         if manifest_json.exists():
@@ -230,7 +245,7 @@ def build_review_board(
             f"""
             <section class="card" data-lang="{html.escape(code)}">
               <div class="card-head">
-                <h2>[{html.escape(code.upper())}] {qa_badge}</h2>
+                <h2>[{html.escape(code.upper())}] {qa_badge} {mix_badge}</h2>
                 <button class="approve-btn" onclick="toggleApprove('{html.escape(code)}', this)">Approve</button>
               </div>
               <div class="grid">
@@ -262,6 +277,7 @@ def build_review_board(
     .badge {{ padding:3px 9px; border-radius:6px; font-size:12px; font-weight:600; margin-left:8px; }}
     .badge.ok {{ background:#e5f4ed; color:#277458; }}
     .badge.src {{ background:#eaf2fc; color:#2866b2; }}
+    .badge.warn {{ background:#fff2d9; color:#946016; }}
     .badge.err {{ background:#fff3ee; color:#b43b29; }}
     .approve-btn {{ background:#ffffff; color:var(--text); border:1px solid var(--line); padding:7px 14px; border-radius:7px; cursor:pointer; font-weight:600; }}
     .approve-btn:hover {{ border-color:#949896; }}
