@@ -160,14 +160,15 @@ def build_review_board(
         # Video + VTT block
         video_html = "<div class='muted'>No video</div>"
         if final_mp4.exists():
+            mp4_ver = final_mp4.stat().st_mtime_ns
             track_tag = (
-                f"<track kind='subtitles' src='{html.escape(_rel(final_vtt, root))}' srclang='{html.escape(code)}' default>"
+                f"<track kind='subtitles' src='{html.escape(_rel(final_vtt, root))}?v={final_vtt.stat().st_mtime_ns}' srclang='{html.escape(code)}' default>"
                 if final_vtt.exists()
                 else ""
             )
             video_html = (
                 f"<video controls preload='metadata' class='video'>"
-                f"<source src='{html.escape(_rel(final_mp4, root))}' type='video/mp4'>"
+                f"<source src='{html.escape(_rel(final_mp4, root))}?v={mp4_ver}' type='video/mp4'>"
                 f"{track_tag}</video>"
             )
 
@@ -175,11 +176,11 @@ def build_review_board(
         audio_parts: list[str] = []
         if dub_wav.exists():
             audio_parts.append(
-                f"<div class='audio-row'><span>Dub:</span><audio controls src='{html.escape(_rel(dub_wav, root))}'></audio></div>"
+                f"<div class='audio-row'><span>Dub:</span><audio controls src='{html.escape(_rel(dub_wav, root))}?v={dub_wav.stat().st_mtime_ns}'></audio></div>"
             )
         if mix_wav.exists():
             audio_parts.append(
-                f"<div class='audio-row'><span>Mix:</span><audio controls src='{html.escape(_rel(mix_wav, root))}'></audio></div>"
+                f"<div class='audio-row'><span>Mix:</span><audio controls src='{html.escape(_rel(mix_wav, root))}?v={mix_wav.stat().st_mtime_ns}'></audio></div>"
             )
 
         # Metadata & QA

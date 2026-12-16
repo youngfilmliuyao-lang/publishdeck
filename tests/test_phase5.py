@@ -465,8 +465,15 @@ def test_web_thumbnail_config_and_standalone_generate(tmp_path: Path, monkeypatc
     assert client.get("/api/config").json()["thumbnail"]["image_size"] == "2K"
 
     r_gen = client.post("/api/episodes/generate-thumbnails", json={"channel_folder": "DemoCh", "episode_folder": "EP01", "targets": ["en", "ja"], "force": True})
-    assert r_gen.status_code == 200
-    assert r_gen.json()["generated"] == ["en", "ja"]
+    assert r_gen.status_code == 202
+    assert r_gen.json()["task_type"] == "thumbnails"
+    jid = r_gen.json()["job_id"]
+    for _ in range(30):
+        j = client.get(f"/api/jobs/{jid}").json()
+        if j["status"] == "completed":
+            break
+        time.sleep(0.05)
+    assert j["status"] == "completed"
     assert (ep_dir / "en" / "thumb_en.png").exists()
     assert (ep_dir / "ja" / "thumb_ja.png").exists()
     assert (ep_dir / "review_board.html").exists()
@@ -536,9 +543,33 @@ def test_runtime_paths_and_vocal_separator_api(tmp_path: Path, monkeypatch: pyte
         return Path(out_vo), Path(out_me)
 
     monkeypatch.setattr("yt_autodub.web_app.separate_vocals_and_bgm", _fake_sep)
+    monkeypatch.setattr("yt_autodub.web_app.remix_episode_audio", lambda ep_dir, targets, settings, on_progress=None: ((ep_dir / "en" / "final_mix_en.wav").write_bytes(b"mix"), {"remixed": ["en"]})[1])
+    (out_root / "Ch" / "Ep1" / "en").mkdir(parents=True)
+    (out_root / "Ch" / "Ep1" / "en" / "dub_aligned_en.wav").write_bytes(b"dub")
+
     app = create_app(settings_path=settings_file, languages_path="config/languages.yaml")
     client = TestClient(app)
     res = client.post("/api/episodes/separate-vocals", json={"channel_folder": "Ch", "episode_folder": "Ep1"})
-    assert res.status_code == 200
-    assert res.json()["inputs"]["stem_vo"] is True
-    assert res.json()["inputs"]["stem_me"] is True
+    assert res.status_code == 202
+    assert res.json()["task_type"] == "separate_vocals"
+    jid1 = res.json()["job_id"]
+    for _ in range(30):
+        j1 = client.get(f"/api/jobs/{jid1}").json()
+        if j1["status"] == "completed":
+            break
+        time.sleep(0.05)
+    assert j1["status"] == "completed"
+    assert (inp / "stem_vo.wav").exists()
+    assert (inp / "stem_me.wav").exists()
+
+    res2 = client.post("/api/episodes/remix-audio", json={"channel_folder": "Ch", "episode_folder": "Ep1", "targets": ["en"]})
+    assert res2.status_code == 202
+    assert res2.json()["task_type"] == "remix_audio"
+    jid2 = res2.json()["job_id"]
+    for _ in range(30):
+        j2 = client.get(f"/api/jobs/{jid2}").json()
+        if j2["status"] == "completed":
+            break
+        time.sleep(0.05)
+    assert j2["status"] == "completed"
+    assert (out_root / "Ch" / "Ep1" / "en" / "final_mix_en.wav").exists()

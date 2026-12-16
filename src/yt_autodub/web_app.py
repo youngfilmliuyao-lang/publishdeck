@@ -22,7 +22,12 @@ from yt_autodub.config import (
 )
 from yt_autodub.job_manager import JobManager, scan_channels
 from yt_autodub.ollama_client import OllamaClient, create_llm_client
-from yt_autodub.pipeline import EpisodeJobSpec, generate_episode_thumbnails, inspect_episode_language_status
+from yt_autodub.pipeline import (
+    EpisodeJobSpec,
+    generate_episode_thumbnails,
+    inspect_episode_language_status,
+    remix_episode_audio,
+)
 from yt_autodub.resolve_bridge import (
     export_current_timeline_to_episode,
     import_localized_to_resolve,
@@ -183,6 +188,12 @@ class SeparateVocalsRequest(BaseModel):
     channel_folder: str
     episode_folder: str
     model_name: str | None = None
+
+
+class RemixAudioRequest(BaseModel):
+    channel_folder: str
+    episode_folder: str
+    targets: list[str] = Field(default_factory=list)
 
 
 class ThumbnailConfigUpdate(BaseModel):
@@ -442,25 +453,67 @@ def create_app(
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    @app.post("/api/episodes/separate-vocals")
-    def api_separate_vocals(body: SeparateVocalsRequest) -> dict[str, Any]:
+    @app.post("/api/episodes/separate-vocals", status_code=202)
+    def api_separate_vocals(request: Request, body: SeparateVocalsRequest) -> dict[str, Any]:
         settings = load_settings(s_path)
         ep_dir = resolve_episode_dir(settings.paths.output_root, body.channel_folder, body.episode_folder)
         inputs_dir = ep_dir / "inputs"
         src_media = inputs_dir / "master_video.mp4"
         if not src_media.exists():
             raise HTTPException(status_code=400, detail="请先拉取或上传母版视频 inputs/master_video.mp4")
-        try:
-            vo, me = separate_vocals_and_bgm(
+
+        def _task(cur_settings, cur_langs, on_progress):
+            on_progress("separating", "Separating vocals & BGM via BS-RoFormer...")
+            separate_vocals_and_bgm(
                 src_media,
                 inputs_dir / "stem_vo.wav",
                 inputs_dir / "stem_me.wav",
-                settings,
+                cur_settings,
                 model_name=body.model_name,
             )
-            return {"ok": True, "stem_vo": str(vo), "stem_me": str(me), "inputs": _inputs_checklist(inputs_dir)}
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            on_progress("separating", "Saved inputs/stem_vo.wav & inputs/stem_me.wav")
+
+        client_host = request.client.host if request.client else "lan"
+        rec = jm.submit_task(
+            body.channel_folder,
+            body.episode_folder,
+            settings.paths.output_root,
+            task_type="separate_vocals",
+            targets=[],
+            fn=_task,
+            submitted_by=client_host,
+        )
+        return rec.model_dump()
+
+    @app.post("/api/episodes/remix-audio", status_code=202)
+    def api_remix_audio(request: Request, body: RemixAudioRequest) -> dict[str, Any]:
+        settings = load_settings(s_path)
+        ep_dir = resolve_episode_dir(settings.paths.output_root, body.channel_folder, body.episode_folder)
+        if not (ep_dir / "inputs" / "master_video.mp4").exists():
+            raise HTTPException(status_code=400, detail="请先拉取或上传母版视频 inputs/master_video.mp4")
+
+        targets = list(body.targets)
+        if not targets:
+            targets = [
+                code
+                for code, st in inspect_episode_language_status(ep_dir).items()
+                if st.get("has_dub")
+            ]
+
+        def _task(cur_settings, cur_langs, on_progress):
+            remix_episode_audio(ep_dir, targets, cur_settings, on_progress=on_progress)
+
+        client_host = request.client.host if request.client else "lan"
+        rec = jm.submit_task(
+            body.channel_folder,
+            body.episode_folder,
+            settings.paths.output_root,
+            task_type="remix_audio",
+            targets=targets,
+            fn=_task,
+            submitted_by=client_host,
+        )
+        return rec.model_dump()
 
     @app.post("/api/config/thumbnail")
     def update_thumbnail_config(body: ThumbnailConfigUpdate) -> dict[str, Any]:
@@ -876,8 +929,8 @@ def create_app(
         rec = jm.submit(body.channel_folder, body.episode_folder, settings.paths.output_root, spec, submitted_by=client_host)
         return rec.model_dump()
 
-    @app.post("/api/episodes/generate-thumbnails")
-    def api_generate_thumbnails(body: GenerateThumbnailsRequest) -> dict[str, Any]:
+    @app.post("/api/episodes/generate-thumbnails", status_code=202)
+    def api_generate_thumbnails(request: Request, body: GenerateThumbnailsRequest) -> dict[str, Any]:
         settings = load_settings(s_path)
         langs = load_languages(l_path).languages
         ep_dir = resolve_episode_dir(settings.paths.output_root, body.channel_folder, body.episode_folder)
@@ -892,25 +945,33 @@ def create_app(
                 for k, v in (("badge", body.thumb_badge), ("headline", body.thumb_headline), ("subtext", body.thumb_subtext))
                 if v.strip()
             }
-        try:
-            res = generate_episode_thumbnails(
+
+        def _task(cur_settings, cur_langs, on_progress):
+            generate_episode_thumbnails(
                 episode_dir=ep_dir,
                 source_lang=body.source_lang,
                 targets=targets,
-                settings=settings,
-                langs=langs,
+                settings=cur_settings,
+                langs=cur_langs,
                 mode=body.mode,
                 force=body.force,
                 video_id=body.video_id,
                 source_slots=inline_slots,
+                on_progress=on_progress,
             )
-            return {
-                **res,
-                "inputs": _inputs_checklist(ep_dir / "inputs"),
-                "lang_status": inspect_episode_language_status(ep_dir),
-            }
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        client_host = request.client.host if request.client else "lan"
+        rec = jm.submit_task(
+            body.channel_folder,
+            body.episode_folder,
+            settings.paths.output_root,
+            task_type="thumbnails",
+            targets=targets,
+            fn=_task,
+            source_lang=body.source_lang,
+            submitted_by=client_host,
+        )
+        return rec.model_dump()
 
     @app.get("/api/jobs")
     def list_jobs() -> list[dict[str, Any]]:

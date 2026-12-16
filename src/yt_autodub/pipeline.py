@@ -502,3 +502,70 @@ def generate_episode_thumbnails(
         "review_board": str(board_path),
         "inputs_thumb_ref": str(thumb_ref) if thumb_ref.exists() else None,
     }
+
+
+def remix_episode_audio(
+    episode_dir: str | Path,
+    targets: list[str],
+    settings: Settings,
+    on_progress: Callable[[str, str], None] | None = None,
+) -> dict[str, Any]:
+    def _emit(stage: str, msg: str) -> None:
+        if on_progress:
+            on_progress(stage, msg)
+
+    out = Path(episode_dir)
+    inputs_dir = out / "inputs"
+    master_video = inputs_dir / "master_video.mp4"
+    if not master_video.exists():
+        raise FileNotFoundError("缺少母版视频 inputs/master_video.mp4，无法重新混音封装。")
+
+    _emit("probing", f"Probing master video: {master_video.name}")
+    master_dur = probe_duration(master_video)
+
+    me_wav = inputs_dir / "stem_me.wav" if (inputs_dir / "stem_me.wav").exists() else None
+    sfx_wav = inputs_dir / "stem_sfx.wav" if (inputs_dir / "stem_sfx.wav").exists() else None
+    bgm_wav = inputs_dir / "stem_bgm.wav" if (inputs_dir / "stem_bgm.wav").exists() else None
+
+    target_list = list(targets)
+    if not target_list:
+        target_list = [
+            d.name
+            for d in sorted(out.iterdir())
+            if d.is_dir() and d.name != "inputs" and (d / f"dub_aligned_{d.name}.wav").exists()
+        ]
+
+    remixed: list[str] = []
+    skipped: list[str] = []
+    for code in target_list:
+        lang_dir = out / code
+        dub_wav = lang_dir / f"dub_aligned_{code}.wav"
+        if not dub_wav.exists():
+            _emit("mixing", f"Skipping [{code}]: dub_aligned_{code}.wav not found")
+            skipped.append(code)
+            continue
+        _emit("mixing", f"Re-mixing audio & lossless muxing for [{code}]")
+        mix_wav = mix_audio_tracks(
+            dub_wav=dub_wav,
+            out_wav=lang_dir / f"final_mix_{code}.wav",
+            master_duration=master_dur,
+            sfx_wav=sfx_wav,
+            bgm_wav=bgm_wav,
+            me_wav=me_wav,
+        )
+        mux_video_audio(
+            master_video=master_video,
+            mix_wav=mix_wav,
+            out_mp4=lang_dir / f"final_{code}.mp4",
+            master_duration=master_dur,
+        )
+        remixed.append(code)
+
+    _emit("review_board", "Rebuilding HTML review board")
+    meta_for_board = inputs_dir / "source_meta.json"
+    board_path = build_review_board(out, source_meta_path=meta_for_board if meta_for_board.exists() else None)
+    return {
+        "remixed": remixed,
+        "skipped": skipped,
+        "review_board": str(board_path),
+    }

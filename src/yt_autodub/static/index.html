@@ -35,8 +35,8 @@
     button, select, input, textarea { font: inherit; }
     button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
+    .topbar-sticky { position: sticky; top: 0; z-index: 20; background: var(--bg); }
     header {
-      position: sticky; top: 0; z-index: 10;
       height: 68px; display: flex; flex-wrap: wrap; align-items: center; gap: 14px;
       padding: 0 28px; background: var(--bg); border-bottom: 1px solid var(--line);
     }
@@ -144,28 +144,30 @@
   </style>
 </head>
 <body>
-  <header>
-    <div class="brand-wrap">
-      <img src="/favicon.svg?v=2" alt="PublishDeck" style="width:34px;height:34px;border-radius:50%;flex:none;">
-      <div>
-        <div class="brand" style="line-height:1.15;">PublishDeck</div>
-        <div style="font-size:11px;color:var(--muted);line-height:1.15;">Multilingual Dubbing · Publishing Studio</div>
+  <div class="topbar-sticky">
+    <header>
+      <div class="brand-wrap">
+        <img src="/favicon.svg?v=2" alt="PublishDeck" style="width:34px;height:34px;border-radius:50%;flex:none;">
+        <div>
+          <div class="brand" style="line-height:1.15;">PublishDeck</div>
+          <div style="font-size:11px;color:var(--muted);line-height:1.15;">Multilingual Dubbing · Publishing Studio</div>
+        </div>
+        <span class="release-badge" id="hdr-ver">v0.3.0-beta.1</span>
       </div>
-      <span class="release-badge" id="hdr-ver">v0.3.0-beta.1</span>
-    </div>
-    <div class="chips">
-      <span class="chip" id="hdr-model">AI: ...</span>
-      <span class="chip" id="hdr-root">总路径: ...</span>
-      <span class="chip" id="hdr-cache">缓存: ...</span>
-      <span class="chip" id="hdr-lan">LAN: ...</span>
-    </div>
-  </header>
-  <nav>
-    <button class="tab-btn active" onclick="showTab('studio', this)">1. 节目工作台（新增/修改）</button>
-    <button class="tab-btn" onclick="showTab('jobs', this)">2. 任务队列</button>
-    <button class="tab-btn" onclick="showTab('library', this)">3. 频道节目库 &amp; 审片 / 回导</button>
-    <button class="tab-btn" style="margin-left:auto;" onclick="showTab('settings', this)">⚙ 设置</button>
-  </nav>
+      <div class="chips">
+        <span class="chip" id="hdr-model">AI: ...</span>
+        <span class="chip" id="hdr-root">总路径: ...</span>
+        <span class="chip" id="hdr-cache">缓存: ...</span>
+        <span class="chip" id="hdr-lan">LAN: ...</span>
+      </div>
+    </header>
+    <nav>
+      <button class="tab-btn active" onclick="showTab('studio', this)">1. 节目工作台（新增/修改）</button>
+      <button class="tab-btn" onclick="showTab('jobs', this)">2. 任务队列</button>
+      <button class="tab-btn" onclick="showTab('library', this)">3. 频道节目库 &amp; 审片 / 回导</button>
+      <button class="tab-btn" style="margin-left:auto;" onclick="showTab('settings', this)">⚙ 设置</button>
+    </nav>
+  </div>
 
   <main>
     <!-- Tab 1: Studio -->
@@ -292,6 +294,7 @@
           <label class="lang-pill"><input type="checkbox" id="st-auto-sep"> 缺少背景轨时自动分离人声/BGM</label>
           <button class="btn" onclick="runEpisodeJob()">提交到 RTX 4090 队列开始制作</button>
           <button class="btn secondary" id="btn-st-gen-thumb" onclick="generateThumbnailsFromStudio()">🎨 仅生成/补跑多语种封面</button>
+          <button class="btn secondary" id="btn-st-remix" onclick="remixAudioFromStudio()">🎛️ 补合成配音与音乐音效</button>
           <span id="run-msg" class="muted"></span>
         </div>
       </div>
@@ -327,6 +330,7 @@
                 <option value="selected">仅左侧所选语种</option>
               </select>
               <button class="btn" id="btn-lib-gen-thumb" style="padding:6px 12px;font-size:12px;" onclick="generateThumbnailsFromLibrary()">🎨 生成/重做封面</button>
+              <button class="btn secondary" id="btn-lib-remix" style="padding:6px 12px;font-size:12px;" onclick="remixAudioFromLibrary()">🎛️ 补合成混音</button>
               <span id="lib-action-msg" class="muted"></span>
             </div>
           </div>
@@ -707,16 +711,16 @@
       const btn = document.getElementById('btn-sep-vocals');
       const msg = document.getElementById('sep-msg');
       btn.disabled = true;
-      msg.textContent = '正在用 BS-RoFormer 分离人声与背景音乐（首次运行会自动下载模型）...';
+      msg.textContent = '正在加入任务队列...';
       try {
         const res = await fetch('/api/episodes/separate-vocals', {
           method:'POST', headers:{'Content-Type':'application/json'},
           body: JSON.stringify(currentEp)
         });
-        if (!res.ok) { msg.textContent = '分离失败: ' + await res.text(); return; }
+        if (!res.ok) { msg.textContent = '入队失败: ' + await res.text(); return; }
         const d = await res.json();
-        renderChecklist(d.inputs);
-        msg.textContent = '✓ 人声 (stem_vo.wav) 与背景音乐 (stem_me.wav) 分离完成！';
+        msg.textContent = '✓ 已加入任务队列: ' + d.job_id;
+        showTab('jobs', document.querySelectorAll('.tab-btn')[1]);
       } finally {
         btn.disabled = false;
       }
@@ -867,7 +871,7 @@
       const btn = document.getElementById('btn-st-gen-thumb');
       const msg = document.getElementById('run-msg');
       btn.disabled = true;
-      msg.textContent = '正在生成多语种封面（Gemini 改图 / 模板渲染）...';
+      msg.textContent = '正在加入任务队列...';
       try {
         const res = await fetch('/api/episodes/generate-thumbnails', {
           method:'POST', headers:{'Content-Type':'application/json'},
@@ -882,11 +886,31 @@
             thumb_subtext: document.getElementById('th-subtext').value,
           })
         });
-        if (!res.ok) { msg.textContent = '封面生成失败: ' + await res.text(); return; }
+        if (!res.ok) { msg.textContent = '入队失败: ' + await res.text(); return; }
         const d = await res.json();
-        renderChecklist(d.inputs);
-        renderTargetCheckboxes(d.lang_status);
-        msg.textContent = `✓ 封面已生成 (${d.mode_used}): ${(d.generated || []).join(', ')}`;
+        msg.textContent = '✓ 补跑封面已入队: ' + d.job_id;
+        showTab('jobs', document.querySelectorAll('.tab-btn')[1]);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function remixAudioFromStudio() {
+      if (!currentEp.episode_folder) await prepareEpisode();
+      const targets = Array.from(document.querySelectorAll('input[name="tgt"]:checked')).map(x => x.value);
+      const btn = document.getElementById('btn-st-remix');
+      const msg = document.getElementById('run-msg');
+      btn.disabled = true;
+      msg.textContent = '正在加入混音队列...';
+      try {
+        const res = await fetch('/api/episodes/remix-audio', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({ ...currentEp, targets })
+        });
+        if (!res.ok) { msg.textContent = '入队失败: ' + await res.text(); return; }
+        const d = await res.json();
+        msg.textContent = '✓ 补合成混音已入队: ' + d.job_id;
+        showTab('jobs', document.querySelectorAll('.tab-btn')[1]);
       } finally {
         btn.disabled = false;
       }
@@ -904,12 +928,19 @@
       });
       const res = await fetch('/api/jobs');
       const jobs = await res.json();
+      const taskLabels = {
+        full_pipeline: '全流程制作',
+        separate_vocals: '人声/背景分离',
+        thumbnails: '补跑封面',
+        remix_audio: '补合成混音',
+      };
       document.getElementById('jobs-list').innerHTML = jobs.map(j => {
         const isOpen = openJobLogs.has(j.job_id) ? 'open' : '';
+        const tLabel = taskLabels[j.task_type] || j.task_type || '任务';
         return `
         <div class="card">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-            <div><strong>${j.channel} / ${j.episode}</strong> <span class="badge b-${j.status}">${j.status}</span> <span class="muted">[${j.stage}] 来自 ${j.submitted_by}</span></div>
+            <div><strong>${j.channel} / ${j.episode}</strong> <span class="badge b-running">${tLabel}</span> <span class="badge b-${j.status}">${j.status}</span> <span class="muted">[${j.stage}] 来自 ${j.submitted_by}</span></div>
             <div class="muted">${j.episode_dir}</div>
           </div>
           <div style="margin-top:6px;font-size:13px;">${j.message}</div>
@@ -945,17 +976,38 @@
       const btn = document.getElementById('btn-lib-gen-thumb');
       const msg = document.getElementById('lib-action-msg');
       btn.disabled = true;
-      msg.textContent = '正在生成多语种封面...';
+      msg.textContent = '正在加入任务队列...';
       try {
         const res = await fetch('/api/episodes/generate-thumbnails', {
           method:'POST', headers:{'Content-Type':'application/json'},
           body: JSON.stringify({ ...currentLibEp, targets, force: true })
         });
-        if (!res.ok) { msg.textContent = '生成失败: ' + await res.text(); return; }
+        if (!res.ok) { msg.textContent = '入队失败: ' + await res.text(); return; }
         const d = await res.json();
-        msg.textContent = `✓ 已生成 (${d.mode_used}): ${(d.generated || []).join(', ')}`;
-        document.getElementById('review-frame').src = `/review/${encodeURIComponent(currentLibEp.channel_folder)}/${encodeURIComponent(currentLibEp.episode_folder)}/review_board.html?t=${Date.now()}`;
-        refreshChannels();
+        msg.textContent = '✓ 已加入队列: ' + d.job_id;
+        showTab('jobs', document.querySelectorAll('.tab-btn')[1]);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function remixAudioFromLibrary() {
+      if (!currentLibEp) { alert('请先在左侧选择一期节目'); return; }
+      const scope = document.getElementById('lib-thumb-scope').value;
+      const targets = scope === 'selected' ? [document.getElementById('imp-lang').value] : [];
+      const btn = document.getElementById('btn-lib-remix');
+      const msg = document.getElementById('lib-action-msg');
+      btn.disabled = true;
+      msg.textContent = '正在加入混音队列...';
+      try {
+        const res = await fetch('/api/episodes/remix-audio', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({ ...currentLibEp, targets })
+        });
+        if (!res.ok) { msg.textContent = '入队失败: ' + await res.text(); return; }
+        const d = await res.json();
+        msg.textContent = '✓ 混音已入队: ' + d.job_id;
+        showTab('jobs', document.querySelectorAll('.tab-btn')[1]);
       } finally {
         btn.disabled = false;
       }

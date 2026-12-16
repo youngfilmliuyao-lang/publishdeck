@@ -20,6 +20,7 @@ def _now_iso() -> str:
 
 class JobRecord(BaseModel):
     job_id: str
+    task_type: str = "full_pipeline"
     channel: str
     episode: str
     output_root: str
@@ -52,7 +53,7 @@ class JobManager:
         self._settings_loader = settings_loader
         self._languages_loader = languages_loader
         self._runner: PipelineRunner = runner or execute_episode_pipeline
-        self._queue: queue.Queue[tuple[str, EpisodeJobSpec]] = queue.Queue()
+        self._queue: queue.Queue[tuple[str, EpisodeJobSpec | None, Callable[[Settings, dict[str, LanguageConfig], Callable[[str, str], None]], Any] | None]] = queue.Queue()
         self._jobs: dict[str, JobRecord] = {}
         self._lock = threading.RLock()
         self._worker = threading.Thread(target=self._loop, daemon=True, name="yt-autodub-gpu-worker")
@@ -73,6 +74,7 @@ class JobManager:
         job_id = uuid.uuid4().hex[:10]
         rec = JobRecord(
             job_id=job_id,
+            task_type="full_pipeline",
             channel=ep_dir.parent.name,
             episode=ep_dir.name,
             output_root=str(Path(output_root).resolve()),
@@ -85,7 +87,39 @@ class JobManager:
         with self._lock:
             self._jobs[job_id] = rec
             self._persist(rec)
-        self._queue.put((job_id, spec))
+        self._queue.put((job_id, spec, None))
+        return rec
+
+    def submit_task(
+        self,
+        channel: str,
+        episode: str,
+        output_root: str | Path,
+        task_type: str,
+        targets: list[str],
+        fn: Callable[[Settings, dict[str, LanguageConfig], Callable[[str, str], None]], Any],
+        source_lang: str = "zh",
+        submitted_by: str = "local",
+    ) -> JobRecord:
+        ep_dir = resolve_episode_dir(output_root, channel, episode)
+        ep_dir.mkdir(parents=True, exist_ok=True)
+        job_id = uuid.uuid4().hex[:10]
+        rec = JobRecord(
+            job_id=job_id,
+            task_type=task_type,
+            channel=ep_dir.parent.name,
+            episode=ep_dir.name,
+            output_root=str(Path(output_root).resolve()),
+            episode_dir=str(ep_dir),
+            source_lang=source_lang,
+            targets=list(targets),
+            submitted_by=submitted_by,
+            logs=[f"[{_now_iso()}] Queued [{task_type}] by {submitted_by} -> {ep_dir}"],
+        )
+        with self._lock:
+            self._jobs[job_id] = rec
+            self._persist(rec)
+        self._queue.put((job_id, None, fn))
         return rec
 
     def list_jobs(self) -> list[JobRecord]:
@@ -103,14 +137,14 @@ class JobManager:
 
     def _loop(self) -> None:
         while True:
-            job_id, spec = self._queue.get()
+            job_id, spec, custom_fn = self._queue.get()
             try:
                 with self._lock:
                     rec = self._jobs[job_id]
                     rec.status = "running"
                     rec.stage = "starting"
                     rec.started_at = _now_iso()
-                    rec.message = "Starting pipeline"
+                    rec.message = f"Starting {rec.task_type}"
                     rec.logs.append(f"[{rec.started_at}] Started")
                     self._persist(rec)
 
@@ -124,7 +158,11 @@ class JobManager:
 
                 settings = self._settings_loader()
                 langs = self._languages_loader()
-                self._runner(spec, settings, langs, _on_progress)
+                if custom_fn is not None:
+                    custom_fn(settings, langs, _on_progress)
+                else:
+                    assert spec is not None
+                    self._runner(spec, settings, langs, _on_progress)
 
                 with self._lock:
                     rec = self._jobs[job_id]
