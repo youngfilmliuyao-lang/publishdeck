@@ -1,0 +1,479 @@
+from __future__ import annotations
+
+import argparse
+import http.client
+import json
+import os
+import platform
+import re
+import shutil
+import socket
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
+from typing import Any
+
+_VO_NAME_RE = re.compile(r"(?:^|\b)(?:VO|VOICE|DIALOG|人声|干声|旁白|配音)", re.IGNORECASE)
+
+
+def connect_resolve() -> tuple[Any, Any]:
+    """Connect to the DaVinci Resolve instance running on THIS workstation (Windows/macOS/Linux)."""
+    sys_name = platform.system()
+    if sys_name == "Windows":
+        mod_dir = r"C:\ProgramData\Blackmagic Design\DaVinci Resolve\Support\Developer\Scripting\Modules"
+        lib_path = r"C:\Program Files\Blackmagic Design\DaVinci Resolve\fusionscript.dll"
+        api_dir = r"C:\ProgramData\Blackmagic Design\DaVinci Resolve\Support\Developer\Scripting"
+    elif sys_name == "Darwin":
+        mod_dir = "/Library/Application Support/Blackmagic Design/DaVinci Resolve/Developer/Scripting/Modules"
+        lib_path = "/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/Libraries/Fusion/fusionscript.so"
+        api_dir = "/Library/Application Support/Blackmagic Design/DaVinci Resolve/Developer/Scripting"
+    else:
+        mod_dir = "/opt/resolve/Developer/Scripting/Modules"
+        lib_path = "/opt/resolve/libs/Fusion/fusionscript.so"
+        api_dir = "/opt/resolve/Developer/Scripting"
+
+    os.environ.setdefault("RESOLVE_SCRIPT_API", api_dir)
+    os.environ.setdefault("RESOLVE_SCRIPT_LIB", lib_path)
+    if mod_dir not in sys.path:
+        sys.path.append(mod_dir)
+
+    import DaVinciResolveScript as dvr  # type: ignore[import-not-found]
+
+    resolve = dvr.scriptapp("Resolve")
+    if resolve is None:
+        raise RuntimeError(
+            "本机 DaVinci Resolve 未运行或未开启外部脚本访问"
+            "（Preferences -> System -> General -> External scripting: Local）"
+        )
+    pm = resolve.GetProjectManager()
+    project = pm.GetCurrentProject() if pm else None
+    if project is None:
+        raise RuntimeError("本机 DaVinci Resolve 当前没有打开任何工程")
+    return resolve, project
+
+
+def _markers_to_chapters(markers: dict[Any, dict[str, Any]], fps: float, start_frame: int = 0) -> list[str]:
+    if fps <= 0:
+        return []
+    chapters: list[tuple[float, str]] = []
+    for frame_id, info in markers.items():
+        rel_sec = max(0.0, (int(frame_id) - int(start_frame)) / fps)
+        name = str(info.get("name") or info.get("note") or f"Chapter {len(chapters) + 1}").strip()
+        chapters.append((rel_sec, name))
+    chapters.sort(key=lambda x: x[0])
+    total_max = chapters[-1][0] if chapters else 0.0
+    use_hours = total_max >= 3600.0
+    lines: list[str] = []
+    for sec, name in chapters:
+        total_s = int(round(sec))
+        hrs, rem = divmod(total_s, 3600)
+        mins, s = divmod(rem, 60)
+        ts = f"{hrs}:{mins:02d}:{s:02d}" if use_hours else f"{mins:02d}:{s:02d}"
+        lines.append(f"{ts} {name}")
+    return lines
+
+
+def _guess_track_role(name: str, index: int, has_explicit_vo: bool) -> str:
+    if _VO_NAME_RE.search(name or ""):
+        return "vo"
+    if not has_explicit_vo and index == 1:
+        return "vo"
+    return "me"
+
+
+def handle_inspect() -> dict[str, Any]:
+    resolve, project = connect_resolve()
+    tl = project.GetCurrentTimeline()
+    if not tl:
+        raise RuntimeError("本机达芬奇工程当前没有打开任何时间线")
+
+    fps = float(tl.GetSetting("timelineFrameRate") or project.GetSetting("timelineFrameRate") or 30.0)
+    start_frame = int(tl.GetStartFrame())
+    end_frame = int(tl.GetEndFrame())
+    duration_sec = max(0.0, (end_frame - start_frame) / fps)
+    markers = tl.GetMarkers() or {}
+    chapters = _markers_to_chapters(markers, fps=fps, start_frame=start_frame)
+
+    track_count = int(tl.GetTrackCount("audio"))
+    raw_tracks = [
+        (i, str(tl.GetTrackName("audio", i) or f"Audio {i}"), bool(tl.GetIsTrackEnabled("audio", i)))
+        for i in range(1, track_count + 1)
+    ]
+    has_explicit_vo = any(_VO_NAME_RE.search(name) for _, name, _ in raw_tracks)
+    audio_tracks = [
+        {"index": i, "name": name, "enabled": enabled, "role": _guess_track_role(name, i, has_explicit_vo)}
+        for i, name, enabled in raw_tracks
+    ]
+    return {
+        "running": True,
+        "hostname": socket.gethostname(),
+        "os_name": platform.system(),
+        "project_name": str(project.GetName() or ""),
+        "timeline_name": str(tl.GetName() or ""),
+        "fps": fps,
+        "start_frame": start_frame,
+        "end_frame": end_frame,
+        "duration_sec": round(duration_sec, 3),
+        "subtitle_track_count": int(tl.GetTrackCount("subtitle")),
+        "chapters": chapters,
+        "audio_tracks": audio_tracks,
+    }
+
+
+def _render_and_wait(project: Any, settings_dict: dict[str, Any]) -> None:
+    project.SetRenderSettings(settings_dict)
+    job_id = project.AddRenderJob()
+    if not job_id:
+        raise RuntimeError(f"DaVinci Resolve AddRenderJob failed for {settings_dict.get('CustomName')}")
+    project.StartRendering([job_id])
+    while project.IsRenderingInProgress():
+        time.sleep(0.4)
+
+
+def _can_write_dir(path_str: str) -> bool:
+    if not path_str:
+        return False
+    try:
+        p = Path(path_str)
+        p.mkdir(parents=True, exist_ok=True)
+        probe = p / f".pd_probe_{uuid.uuid4().hex[:6]}"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return True
+    except Exception:
+        return False
+
+
+def _stream_upload_inputs(
+    server_url: str,
+    channel_folder: str,
+    episode_folder: str,
+    files: dict[str, Path],
+) -> None:
+    if not files:
+        return
+    parsed = urllib.parse.urlparse(server_url)
+    boundary = f"----PublishDeckBoundary{uuid.uuid4().hex}"
+    parts_head: list[bytes] = []
+    for k, v in (("channel_folder", channel_folder), ("episode_folder", episode_folder)):
+        parts_head.append(
+            (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="{k}"\r\n\r\n'
+                f"{v}\r\n"
+            ).encode("utf-8")
+        )
+
+    file_entries: list[tuple[bytes, Path, bytes]] = []
+    for field_name, file_path in files.items():
+        head = (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="{field_name}"; filename="{file_path.name}"\r\n'
+            f"Content-Type: application/octet-stream\r\n\r\n"
+        ).encode("utf-8")
+        file_entries.append((head, file_path, b"\r\n"))
+
+    closing = f"--{boundary}--\r\n".encode("utf-8")
+    total_len = sum(len(x) for x in parts_head) + len(closing)
+    for head, fpath, tail in file_entries:
+        total_len += len(head) + fpath.stat().st_size + len(tail)
+
+    conn_cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+    conn = conn_cls(parsed.hostname, parsed.port, timeout=600)
+    try:
+        path = (parsed.path.rstrip("/") + "/api/episodes/upload-inputs")
+        conn.putrequest("POST", path)
+        conn.putheader("Content-Type", f"multipart/form-data; boundary={boundary}")
+        conn.putheader("Content-Length", str(total_len))
+        conn.endheaders()
+        for b in parts_head:
+            conn.send(b)
+        for head, fpath, tail in file_entries:
+            conn.send(head)
+            with fpath.open("rb") as f:
+                while chunk := f.read(1024 * 1024):
+                    conn.send(chunk)
+            conn.send(tail)
+        conn.send(closing)
+        resp = conn.getresponse()
+        body = resp.read().decode("utf-8", errors="replace")
+        if resp.status >= 400:
+            raise RuntimeError(f"上传导出文件到服务器失败 ({resp.status}): {body}")
+    finally:
+        conn.close()
+
+
+def handle_export(server_url: str, payload: dict[str, Any]) -> dict[str, Any]:
+    resolve, project = connect_resolve()
+    tl = project.GetCurrentTimeline()
+    if not tl:
+        raise RuntimeError("本机达芬奇工程当前没有打开任何时间线")
+
+    info = handle_inspect()
+    vo_tracks = [int(x) for x in payload.get("vo_tracks", [])]
+    me_tracks = [int(x) for x in payload.get("me_tracks", [])]
+    export_video = bool(payload.get("export_video", True))
+    export_srt = bool(payload.get("export_srt", True))
+    inputs_dir_str = str(payload.get("inputs_dir", ""))
+    channel_folder = str(payload.get("channel_folder", ""))
+    episode_folder = str(payload.get("episode_folder", ""))
+
+    stage_dir = Path(tempfile.gettempdir()) / "publishdeck_resolve_stage" / uuid.uuid4().hex[:8]
+    stage_dir.mkdir(parents=True, exist_ok=True)
+
+    track_count = int(tl.GetTrackCount("audio"))
+    orig_states = {i: bool(tl.GetIsTrackEnabled("audio", i)) for i in range(1, track_count + 1)}
+
+    def _enable_only(indices: list[int]) -> None:
+        allowed = set(indices)
+        for i in range(1, track_count + 1):
+            tl.SetTrackEnable("audio", i, i in allowed)
+
+    staged_files: dict[str, Path] = {}
+    try:
+        if export_video:
+            project.SetCurrentRenderFormatAndCodec("mp4", "H264")
+            _render_and_wait(
+                project,
+                {
+                    "TargetDir": str(stage_dir),
+                    "CustomName": "master_video",
+                    "ExportVideo": True,
+                    "ExportAudio": False,
+                },
+            )
+            vid_src = next(stage_dir.glob("master_video.*"), None)
+            if vid_src:
+                staged_files["master_video"] = vid_src
+
+        project.SetCurrentRenderFormatAndCodec("wav", "LinearPCM")
+        if vo_tracks:
+            _enable_only(vo_tracks)
+            _render_and_wait(
+                project,
+                {
+                    "TargetDir": str(stage_dir),
+                    "CustomName": "stem_vo",
+                    "ExportVideo": False,
+                    "ExportAudio": True,
+                },
+            )
+            vo_src = next(stage_dir.glob("stem_vo.*"), None)
+            if vo_src:
+                staged_files["stem_vo"] = vo_src
+
+        if me_tracks:
+            _enable_only(me_tracks)
+            _render_and_wait(
+                project,
+                {
+                    "TargetDir": str(stage_dir),
+                    "CustomName": "stem_me",
+                    "ExportVideo": False,
+                    "ExportAudio": True,
+                },
+            )
+            me_src = next(stage_dir.glob("stem_me.*"), None)
+            if me_src:
+                staged_files["stem_me"] = me_src
+
+        if export_srt and info["subtitle_track_count"] > 0:
+            srt_stage = stage_dir / "source.srt"
+            if tl.Export(str(srt_stage), resolve.EXPORT_SRT, resolve.EXPORT_NONE) and srt_stage.exists():
+                staged_files["source_srt"] = srt_stage
+
+        exported: dict[str, str] = {}
+        if _can_write_dir(inputs_dir_str):
+            dest_dir = Path(inputs_dir_str)
+            name_map = {
+                "master_video": "master_video.mp4",
+                "stem_vo": "stem_vo.wav",
+                "stem_me": "stem_me.wav",
+                "source_srt": "source.srt",
+            }
+            for key, src_file in staged_files.items():
+                dst = dest_dir / name_map[key]
+                shutil.copy2(src_file, dst)
+                exported[key] = str(dst)
+            meta_out = {**info, "vo_tracks": vo_tracks, "me_tracks": me_tracks, "exported": exported}
+            (dest_dir / "timeline_info.json").write_text(json.dumps(meta_out, ensure_ascii=False, indent=2), encoding="utf-8")
+        else:
+            _stream_upload_inputs(server_url, channel_folder, episode_folder, staged_files)
+            for key in staged_files:
+                exported[key] = f"uploaded://{channel_folder}/{episode_folder}/{key}"
+            meta_out = {**info, "vo_tracks": vo_tracks, "me_tracks": me_tracks, "exported": exported}
+        return meta_out
+    finally:
+        for i, enabled in orig_states.items():
+            tl.SetTrackEnable("audio", i, enabled)
+        shutil.rmtree(stage_dir, ignore_errors=True)
+
+
+def _download_file(url: str, dest: Path) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with urllib.request.urlopen(url, timeout=180) as resp, dest.open("wb") as f:
+        while chunk := resp.read(1024 * 1024):
+            f.write(chunk)
+    return dest
+
+
+def handle_import(server_url: str, payload: dict[str, Any]) -> dict[str, Any]:
+    resolve, project = connect_resolve()
+    tl = project.GetCurrentTimeline()
+    if not tl:
+        raise RuntimeError("本机达芬奇工程当前没有打开任何时间线")
+
+    lang_code = str(payload["lang_code"])
+    channel_folder = str(payload.get("channel_folder", "channel"))
+    episode_folder = str(payload.get("episode_folder", "episode"))
+    audio_path = Path(str(payload.get("audio_path", "")))
+    srt_path = Path(str(payload.get("srt_path", "")))
+
+    cache_dir = Path.home() / "PublishDeckResolveCache" / channel_folder / episode_folder / lang_code
+    if not audio_path.is_file():
+        audio_url = server_url.rstrip("/") + str(payload["audio_url"])
+        audio_path = _download_file(audio_url, cache_dir / Path(str(payload["audio_url"]).split("?")[0]).name)
+    if not srt_path.is_file():
+        srt_url = server_url.rstrip("/") + str(payload["srt_url"])
+        srt_path = _download_file(srt_url, cache_dir / Path(str(payload["srt_url"]).split("?")[0]).name)
+
+    mp = project.GetMediaPool()
+    root = mp.GetRootFolder()
+
+    def _get_or_create(parent: Any, name: str) -> Any:
+        for sub in parent.GetSubFolderList() or []:
+            if sub.GetName() == name:
+                return sub
+        return mp.AddSubFolder(parent, name)
+
+    loc_folder = _get_or_create(root, "Localized")
+    lang_folder = _get_or_create(loc_folder, lang_code)
+    mp.SetCurrentFolder(lang_folder)
+
+    imported = mp.ImportMedia([str(audio_path), str(srt_path)])
+    new_tl = tl.DuplicateTimeline(f"{tl.GetName()}_{lang_code}")
+    project.SetCurrentTimeline(new_tl)
+
+    track_count = int(new_tl.GetTrackCount("audio"))
+    disable_set = set(int(x) for x in (payload.get("vo_tracks") or []))
+    if not disable_set:
+        for i in range(1, track_count + 1):
+            tname = str(new_tl.GetTrackName("audio", i) or "")
+            if _VO_NAME_RE.search(tname):
+                disable_set.add(i)
+    for i in disable_set:
+        if 1 <= i <= track_count:
+            new_tl.SetTrackEnable("audio", i, False)
+
+    new_tl.AddTrack("audio")
+    new_tl.AddTrack("subtitle")
+    if imported:
+        mp.AppendToTimeline(imported)
+    return {
+        "timeline": str(new_tl.GetName()),
+        "imported_count": len(imported or []),
+        "disabled_vo_tracks": sorted(disable_set),
+        "hostname": socket.gethostname(),
+    }
+
+
+def _post_json(url: str, data: dict[str, Any], timeout: float = 30.0) -> dict[str, Any]:
+    raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=raw, headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _execute_command(server_url: str, agent_id: str, hostname: str, os_name: str, cmd: dict[str, Any]) -> None:
+    cmd_id = str(cmd["cmd_id"])
+    action = str(cmd.get("action", ""))
+    stop_hb = threading.Event()
+
+    def _hb_loop() -> None:
+        while not stop_hb.wait(12.0):
+            try:
+                _post_json(
+                    f"{server_url}/api/resolve/agent/heartbeat",
+                    {"agent_id": agent_id, "hostname": hostname, "os_name": os_name},
+                    timeout=5.0,
+                )
+            except Exception:
+                pass
+
+    hb_thread = threading.Thread(target=_hb_loop, daemon=True)
+    hb_thread.start()
+    try:
+        if action == "inspect":
+            res = handle_inspect()
+        elif action == "export":
+            res = handle_export(server_url, cmd)
+        elif action == "import":
+            res = handle_import(server_url, cmd)
+        else:
+            raise RuntimeError(f"Unknown command action: {action}")
+        _post_json(
+            f"{server_url}/api/resolve/agent/result/{cmd_id}",
+            {"ok": True, "result": res, "error": ""},
+            timeout=15.0,
+        )
+    except Exception as exc:
+        try:
+            _post_json(
+                f"{server_url}/api/resolve/agent/result/{cmd_id}",
+                {"ok": False, "result": None, "error": str(exc)},
+                timeout=15.0,
+            )
+        except Exception:
+            pass
+    finally:
+        stop_hb.set()
+
+
+def run_agent(server_url: str, agent_id: str | None = None) -> None:
+    base = server_url.rstrip("/")
+    hostname = socket.gethostname()
+    os_name = platform.system()
+    aid = agent_id or f"{hostname}-{uuid.getnode() & 0xFFFFFF:06x}"
+    print(f"[PublishDeck Resolve Agent] 已启动 | 本机: {hostname} ({os_name}) | ID: {aid}")
+    print(f"[PublishDeck Resolve Agent] 正在连接服务器: {base}")
+
+    while True:
+        try:
+            resp = _post_json(
+                f"{base}/api/resolve/agent/poll",
+                {"agent_id": aid, "hostname": hostname, "os_name": os_name, "timeout": 20.0},
+                timeout=28.0,
+            )
+            cmd = resp.get("command")
+            if cmd:
+                print(f"[PublishDeck Resolve Agent] 收到指令: {cmd.get('action')} ({cmd.get('cmd_id')})")
+                t = threading.Thread(
+                    target=_execute_command,
+                    args=(base, aid, hostname, os_name, cmd),
+                    daemon=True,
+                )
+                t.start()
+        except KeyboardInterrupt:
+            print("\n[PublishDeck Resolve Agent] 已退出。")
+            break
+        except Exception as exc:
+            print(f"[PublishDeck Resolve Agent] 连接重试中 ({exc})...")
+            time.sleep(3.0)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="PublishDeck LAN DaVinci Resolve Bridge Agent")
+    parser.add_argument("--server", required=True, help="PublishDeck server URL, e.g. http://192.168.1.20:8788")
+    parser.add_argument("--agent-id", default=None, help="Optional custom agent ID")
+    args = parser.parse_args()
+    run_agent(args.server, agent_id=args.agent_id)
+
+
+if __name__ == "__main__":
+    main()

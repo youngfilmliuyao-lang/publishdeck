@@ -217,9 +217,25 @@
       <div class="grid3">
         <!-- DaVinci Resolve 1-Click Export -->
         <div class="card">
-          <h3>达芬奇一键导出（当前打开工程）</h3>
-          <p class="muted" style="margin-top:0;">直接读取本机已打开的 DaVinci Resolve 时间线，一键导出无声母版视频、人声干声(VO)、背景音乐+音效(M&amp;E)与原字幕。</p>
-          <button class="btn secondary" onclick="inspectResolve()">读取当前达芬奇时间线</button>
+          <h3>达芬奇一键导出（当前电脑工程）</h3>
+          <p class="muted" style="margin-top:0;">直接读取当前打开本窗口的这台电脑上已运行的 DaVinci Resolve 时间线，一键导出无声母版视频、人声干声(VO)、背景音乐+音效(M&amp;E)与原字幕。</p>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;">
+            <select id="resolve-target-agent" style="flex:1;min-width:170px;padding:5px;font-size:12px;">
+              <option value="auto">自动匹配当前电脑</option>
+              <option value="server">服务器本机 (PublishDeck 主机)</option>
+            </select>
+            <button class="btn secondary" onclick="inspectResolve()">读取当前达芬奇时间线</button>
+          </div>
+          <div id="resolve-agent-status" class="muted" style="font-size:12px;margin-bottom:6px;"></div>
+          <div id="resolve-agent-box" style="display:none;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:10px;margin-bottom:8px;font-size:12px;">
+            <div style="font-weight:600;margin-bottom:6px;">局域网本机达芬奇桥接代理（免安装依赖，双击运行）</div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+              <a class="btn secondary" style="padding:4px 8px;font-size:12px;text-decoration:none;" href="/api/resolve/agent/download?os=windows">⬇️ Windows (.bat)</a>
+              <a class="btn secondary" style="padding:4px 8px;font-size:12px;text-decoration:none;" href="/api/resolve/agent/download?os=macos">⬇️ macOS (.command)</a>
+              <a class="btn secondary" style="padding:4px 8px;font-size:12px;text-decoration:none;" href="/api/resolve/agent/script.py">⬇️ Python (.py)</a>
+            </div>
+            <div class="muted">首次在局域网其他电脑使用时，双击运行本机代理即可自动绑定；需在达芬奇 Preferences → System → General 开启 External scripting: Local。</div>
+          </div>
           <div id="resolve-info" style="margin-top:10px;font-size:13px;"></div>
           <div id="resolve-tracks" style="margin-top:8px;"></div>
           <button class="btn ok" id="btn-resolve-export" style="margin-top:10px;display:none;" onclick="exportFromResolve()">一键导出到本期 inputs</button>
@@ -731,18 +747,51 @@
       }
     }
 
+    async function refreshResolveStatus() {
+      try {
+        const res = await fetch('/api/resolve/status');
+        if (!res.ok) return;
+        const st = await res.json();
+        const sel = document.getElementById('resolve-target-agent');
+        const prev = sel.value || 'auto';
+        const opts = ['<option value="auto">自动匹配当前电脑</option>'];
+        for (const ag of (st.agents || [])) {
+          opts.push(`<option value="${ag.agent_id}">${ag.hostname} (${ag.client_ip} · ${ag.os_name})</option>`);
+        }
+        opts.push('<option value="server">服务器本机 (PublishDeck 主机)</option>');
+        sel.innerHTML = opts.join('');
+        if (Array.from(sel.options).some(o => o.value === prev)) sel.value = prev;
+
+        const statusEl = document.getElementById('resolve-agent-status');
+        const boxEl = document.getElementById('resolve-agent-box');
+        if (st.is_local) {
+          statusEl.innerHTML = `<span style="color:var(--ok);">✓ 当前为服务器本机 (${st.client_ip})，可直接读取达芬奇</span>`;
+          boxEl.style.display = 'none';
+        } else if (st.matched_agent) {
+          statusEl.innerHTML = `<span style="color:var(--ok);">✓ 已连接当前电脑代理：${st.matched_agent.hostname} (${st.matched_agent.client_ip})</span>`;
+          boxEl.style.display = 'none';
+        } else {
+          statusEl.innerHTML = `<span style="color:var(--warn);">当前电脑 (${st.client_ip}) 未连接达芬奇桥接代理</span>`;
+          boxEl.style.display = 'block';
+        }
+      } catch (e) {}
+    }
+
     async function inspectResolve() {
-      const res = await fetch('/api/resolve/timeline');
+      const agentId = document.getElementById('resolve-target-agent').value || 'auto';
+      const res = await fetch(`/api/resolve/timeline?agent_id=${encodeURIComponent(agentId)}`);
       const d = await res.json();
       const infoEl = document.getElementById('resolve-info');
       const trEl = document.getElementById('resolve-tracks');
       if (!d.running) {
         infoEl.innerHTML = `<span style="color:var(--warn);">${d.message || '达芬奇未运行'}</span>`;
+        if (d.needs_agent) document.getElementById('resolve-agent-box').style.display = 'block';
         trEl.innerHTML = '';
         document.getElementById('btn-resolve-export').style.display = 'none';
         return;
       }
-      infoEl.innerHTML = `<strong>${d.project_name}</strong> / ${d.timeline_name} (${d.duration_sec}s, ${d.fps}fps)`;
+      const hostTag = d.host_label ? ` <span class="badge b-ok">${d.host_label}</span>` : '';
+      infoEl.innerHTML = `<strong>${d.project_name}</strong> / ${d.timeline_name} (${d.duration_sec}s, ${d.fps}fps)${hostTag}`;
       trEl.innerHTML = d.audio_tracks.map(t => `
         <div class="track-row">
           <span>A${t.index}: ${t.name}</span>
@@ -764,14 +813,25 @@
         if (s.value === 'vo') vo.push(idx);
         else if (s.value === 'me') me.push(idx);
       });
-      const res = await fetch('/api/resolve/export', {
-        method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({ ...currentEp, vo_tracks: vo, me_tracks: me })
-      });
-      if (!res.ok) { alert('导出失败: ' + await res.text()); return; }
-      const d = await res.json();
-      renderChecklist(d.inputs);
-      alert('达芬奇导出完成！已写入本期 inputs 目录。');
+      const btn = document.getElementById('btn-resolve-export');
+      const infoEl = document.getElementById('resolve-info');
+      const agentId = document.getElementById('resolve-target-agent').value || 'auto';
+      btn.disabled = true;
+      const oldHtml = infoEl.innerHTML;
+      infoEl.innerHTML = '<span style="color:var(--accent);">正在从当前电脑达芬奇导出并同步到本期 inputs，请稍候...</span>';
+      try {
+        const res = await fetch('/api/resolve/export', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({ ...currentEp, vo_tracks: vo, me_tracks: me, agent_id: agentId })
+        });
+        if (!res.ok) { infoEl.innerHTML = oldHtml; alert('导出失败: ' + await res.text()); return; }
+        const d = await res.json();
+        infoEl.innerHTML = oldHtml;
+        renderChecklist(d.inputs);
+        alert('达芬奇导出完成！已写入本期 inputs 目录。');
+      } finally {
+        btn.disabled = false;
+      }
     }
 
     async function pullFromYouTube(useApi) {
@@ -1069,9 +1129,10 @@
     async function importToResolve() {
       if (!currentLibEp) { alert('请先在左侧选择一期节目'); return; }
       const lang = document.getElementById('imp-lang').value;
+      const agentId = document.getElementById('resolve-target-agent')?.value || 'auto';
       const res = await fetch('/api/resolve/import', {
         method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({ ...currentLibEp, lang_code: lang })
+        body: JSON.stringify({ ...currentLibEp, lang_code: lang, agent_id: agentId })
       });
       if (!res.ok) { alert('回导失败: ' + await res.text()); return; }
       const d = await res.json();
@@ -1367,7 +1428,9 @@
     }
 
     setInterval(() => { if (document.getElementById('tab-jobs').classList.contains('active')) loadJobs(); }, 2500);
+    setInterval(refreshResolveStatus, 10000);
     init();
+    refreshResolveStatus();
   </script>
 </body>
 </html>

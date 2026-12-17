@@ -711,5 +711,16 @@ def separate_vocals_cmd(
     console.print(f"[green]✓[/green] Separated -> VO: {vo}, M&E: {me}")
 
 
+@app.command("resolve-agent")
+def resolve_agent_cmd(
+    server: str = typer.Option("http://127.0.0.1:8788", help="PublishDeck server URL"),
+    agent_id: str | None = typer.Option(None, help="Optional custom agent ID"),
+) -> None:
+    """Run the lightweight DaVinci Resolve bridge agent for this workstation."""
+    from yt_autodub.resolve_agent import run_agent
+
+    run_agent(server, agent_id=agent_id)
+
+
 if __name__ == "__main__":
     app()

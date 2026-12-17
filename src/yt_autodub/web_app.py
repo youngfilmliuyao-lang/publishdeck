@@ -4,9 +4,10 @@ import json
 import tempfile
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from yt_autodub.config import (
@@ -29,6 +30,7 @@ from yt_autodub.pipeline import (
     remix_episode_audio,
     retranslate_episode_metadata,
 )
+from yt_autodub.resolve_agent_hub import ResolveAgentHub, is_local_client, normalize_ip
 from yt_autodub.resolve_bridge import (
     export_current_timeline_to_episode,
     import_localized_to_resolve,
@@ -140,6 +142,7 @@ class ResolveExportRequest(BaseModel):
     me_tracks: list[int] = Field(default_factory=list)
     export_video: bool = True
     export_srt: bool = True
+    agent_id: str | None = None
 
 
 class ResolveImportRequest(BaseModel):
@@ -148,6 +151,26 @@ class ResolveImportRequest(BaseModel):
     lang_code: str
     use_mix: bool = False
     vo_tracks: list[int] | None = None
+    agent_id: str | None = None
+
+
+class ResolveAgentPollRequest(BaseModel):
+    agent_id: str
+    hostname: str = ""
+    os_name: str = ""
+    timeout: float = 20.0
+
+
+class ResolveAgentHeartbeatRequest(BaseModel):
+    agent_id: str
+    hostname: str = ""
+    os_name: str = ""
+
+
+class ResolveAgentResultRequest(BaseModel):
+    ok: bool = True
+    result: Any = None
+    error: str = ""
 
 
 class RunEpisodeRequest(BaseModel):
@@ -285,6 +308,7 @@ def create_app(
         settings_loader=lambda: load_settings(s_path),
         languages_loader=lambda: load_languages(l_path).languages,
     )
+    resolve_hub = ResolveAgentHub()
 
     app = FastAPI(title="PublishDeck", version="0.2.0")
 
@@ -847,19 +871,154 @@ def create_app(
         (inputs_dir / "thumb_copy.json").write_text(json.dumps(slots, ensure_ascii=False, indent=2), encoding="utf-8")
         return {"inputs": _inputs_checklist(inputs_dir), **_read_episode_form_data(inputs_dir)}
 
+    @app.get("/api/resolve/status")
+    def api_resolve_status(request: Request) -> dict[str, Any]:
+        client_ip = normalize_ip(request.client.host if request.client else "")
+        local = is_local_client(client_ip)
+        matched = resolve_hub.find_agent_for_ip(client_ip)
+        return {
+            "client_ip": client_ip,
+            "is_local": local,
+            "matched_agent": (
+                {
+                    "agent_id": matched.agent_id,
+                    "hostname": matched.hostname,
+                    "client_ip": matched.client_ip,
+                    "os_name": matched.os_name,
+                }
+                if matched
+                else None
+            ),
+            "agents": resolve_hub.list_agents(),
+            "server_url": str(request.base_url).rstrip("/"),
+        }
+
+    @app.post("/api/resolve/agent/poll")
+    def api_resolve_agent_poll(request: Request, body: ResolveAgentPollRequest) -> dict[str, Any]:
+        client_ip = request.client.host if request.client else ""
+        cmd = resolve_hub.register_or_poll(
+            agent_id=body.agent_id,
+            hostname=body.hostname,
+            client_ip=client_ip,
+            os_name=body.os_name,
+            timeout=body.timeout,
+        )
+        return {"command": cmd}
+
+    @app.post("/api/resolve/agent/heartbeat")
+    def api_resolve_agent_heartbeat(request: Request, body: ResolveAgentHeartbeatRequest) -> dict[str, Any]:
+        client_ip = request.client.host if request.client else ""
+        resolve_hub.touch_agent(body.agent_id, body.hostname, client_ip, body.os_name)
+        return {"ok": True}
+
+    @app.post("/api/resolve/agent/result/{cmd_id}")
+    def api_resolve_agent_result(cmd_id: str, body: ResolveAgentResultRequest) -> dict[str, Any]:
+        ok = resolve_hub.submit_result(cmd_id, ok=body.ok, result=body.result, error=body.error)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Unknown or expired command ID")
+        return {"ok": True}
+
+    @app.get("/api/resolve/agent/script.py", response_class=PlainTextResponse)
+    def api_resolve_agent_script() -> PlainTextResponse:
+        script_path = Path(__file__).resolve().parent / "resolve_agent.py"
+        return PlainTextResponse(
+            content=script_path.read_text(encoding="utf-8"),
+            headers={"Content-Disposition": 'attachment; filename="publishdeck_resolve_agent.py"'},
+        )
+
+    @app.get("/api/resolve/agent/download", response_class=PlainTextResponse)
+    def api_resolve_agent_download(request: Request, os: str = "windows") -> PlainTextResponse:
+        server_url = str(request.base_url).rstrip("/")
+        kind = os.lower().strip()
+        if kind == "macos":
+            content = (
+                "#!/bin/bash\n"
+                f'SERVER="{server_url}"\n'
+                'TMP="/tmp/publishdeck_resolve_agent.py"\n'
+                'curl -fsSL "$SERVER/api/resolve/agent/script.py" -o "$TMP"\n'
+                'exec python3 "$TMP" --server "$SERVER"\n'
+            )
+            return PlainTextResponse(
+                content=content,
+                headers={"Content-Disposition": 'attachment; filename="PublishDeck-Resolve-Agent.command"'},
+            )
+        if kind == "py":
+            script_path = Path(__file__).resolve().parent / "resolve_agent.py"
+            return PlainTextResponse(
+                content=script_path.read_text(encoding="utf-8"),
+                headers={"Content-Disposition": 'attachment; filename="publishdeck_resolve_agent.py"'},
+            )
+        bat = (
+            "@echo off\r\n"
+            "chcp 65001 >nul\r\n"
+            f'set "SERVER={server_url}"\r\n'
+            'set "SCRIPT=%TEMP%\\publishdeck_resolve_agent.py"\r\n'
+            "echo [PublishDeck] Downloading Resolve Bridge Agent...\r\n"
+            'curl.exe -fsSL "%SERVER%/api/resolve/agent/script.py" -o "%SCRIPT%"\r\n'
+            "if errorlevel 1 (\r\n"
+            '  powershell -NoProfile -Command "Invoke-WebRequest -UseBasicParsing \'%SERVER%/api/resolve/agent/script.py\' -OutFile \'%SCRIPT%\'"\r\n'
+            ")\r\n"
+            "where py >nul 2>nul && (py -3 \"%SCRIPT%\" --server \"%SERVER%\" & goto :eof)\r\n"
+            "where python >nul 2>nul && (python \"%SCRIPT%\" --server \"%SERVER%\" & goto :eof)\r\n"
+            "echo [ERROR] Python 3 not found. Please install Python 3 from https://www.python.org/\r\n"
+            "pause\r\n"
+        )
+        return PlainTextResponse(
+            content=bat,
+            headers={"Content-Disposition": 'attachment; filename="PublishDeck-Resolve-Agent.bat"'},
+        )
+
     @app.get("/api/resolve/timeline")
-    def api_resolve_timeline() -> dict[str, Any]:
+    def api_resolve_timeline(request: Request, agent_id: str | None = None) -> dict[str, Any]:
+        client_ip = normalize_ip(request.client.host if request.client else "")
         try:
-            return inspect_current_timeline()
+            mode, agent = resolve_hub.resolve_target(client_ip, agent_id)
+            if mode == "missing_agent":
+                return {
+                    "running": False,
+                    "needs_agent": True,
+                    "client_ip": client_ip,
+                    "message": (
+                        f"当前电脑 ({client_ip}) 尚未运行 PublishDeck 达芬奇桥接代理。"
+                        "请点击下方按钮下载并在本机双击运行（无需安装依赖）。"
+                    ),
+                }
+            if mode == "agent" and agent is not None:
+                res = resolve_hub.dispatch(agent.agent_id, {"action": "inspect"}, timeout=30.0)
+                return {**res, "host_label": f"{agent.hostname} ({agent.client_ip})"}
+            res = inspect_current_timeline()
+            return {**res, "host_label": "服务器本机"}
         except Exception as exc:
             return {"running": False, "message": str(exc)}
 
     @app.post("/api/resolve/export")
-    def api_resolve_export(body: ResolveExportRequest) -> dict[str, Any]:
+    def api_resolve_export(request: Request, body: ResolveExportRequest) -> dict[str, Any]:
         settings = load_settings(s_path)
         ep_dir = resolve_episode_dir(settings.paths.output_root, body.channel_folder, body.episode_folder)
         inputs_dir = ep_dir / "inputs"
+        client_ip = normalize_ip(request.client.host if request.client else "")
         try:
+            mode, agent = resolve_hub.resolve_target(client_ip, body.agent_id)
+            if mode == "missing_agent":
+                raise RuntimeError(
+                    f"当前电脑 ({client_ip}) 未连接达芬奇桥接代理，请先在本机下载并运行桥接代理后再导出。"
+                )
+            if mode == "agent" and agent is not None:
+                res = resolve_hub.dispatch(
+                    agent.agent_id,
+                    {
+                        "action": "export",
+                        "channel_folder": body.channel_folder,
+                        "episode_folder": body.episode_folder,
+                        "inputs_dir": str(inputs_dir),
+                        "vo_tracks": body.vo_tracks,
+                        "me_tracks": body.me_tracks,
+                        "export_video": body.export_video,
+                        "export_srt": body.export_srt,
+                    },
+                    timeout=600.0,
+                )
+                return {**res, "inputs": _inputs_checklist(inputs_dir)}
             res = export_current_timeline_to_episode(
                 inputs_dir=inputs_dir,
                 cache_root=settings.paths.cache_root,
@@ -873,15 +1032,41 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/resolve/import")
-    def api_resolve_import(body: ResolveImportRequest) -> dict[str, Any]:
+    def api_resolve_import(request: Request, body: ResolveImportRequest) -> dict[str, Any]:
         settings = load_settings(s_path)
         ep_dir = resolve_episode_dir(settings.paths.output_root, body.channel_folder, body.episode_folder)
         lang_dir = ep_dir / body.lang_code
-        audio_wav = lang_dir / (f"final_mix_{body.lang_code}.wav" if body.use_mix else f"dub_aligned_{body.lang_code}.wav")
-        srt_path = lang_dir / f"final_{body.lang_code}.srt"
+        audio_name = f"final_mix_{body.lang_code}.wav" if body.use_mix else f"dub_aligned_{body.lang_code}.wav"
+        srt_name = f"final_{body.lang_code}.srt"
+        audio_wav = lang_dir / audio_name
+        srt_path = lang_dir / srt_name
         if not audio_wav.exists() or not srt_path.exists():
             raise HTTPException(status_code=404, detail=f"Missing {audio_wav.name} or {srt_path.name} in {lang_dir}")
+        client_ip = normalize_ip(request.client.host if request.client else "")
         try:
+            mode, agent = resolve_hub.resolve_target(client_ip, body.agent_id)
+            if mode == "missing_agent":
+                raise RuntimeError(
+                    f"当前电脑 ({client_ip}) 未连接达芬奇桥接代理，请先在本机运行桥接代理后再回导。"
+                )
+            if mode == "agent" and agent is not None:
+                ch_q = quote(body.channel_folder, safe="")
+                ep_q = quote(body.episode_folder, safe="")
+                return resolve_hub.dispatch(
+                    agent.agent_id,
+                    {
+                        "action": "import",
+                        "channel_folder": body.channel_folder,
+                        "episode_folder": body.episode_folder,
+                        "lang_code": body.lang_code,
+                        "audio_path": str(audio_wav),
+                        "srt_path": str(srt_path),
+                        "audio_url": f"/review/{ch_q}/{ep_q}/{body.lang_code}/{audio_name}",
+                        "srt_url": f"/review/{ch_q}/{ep_q}/{body.lang_code}/{srt_name}",
+                        "vo_tracks": body.vo_tracks,
+                    },
+                    timeout=180.0,
+                )
             return import_localized_to_resolve(body.lang_code, audio_wav, srt_path, vo_tracks=body.vo_tracks)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

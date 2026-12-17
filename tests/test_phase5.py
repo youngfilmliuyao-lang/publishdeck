@@ -611,3 +611,74 @@ def test_tts_number_normalization_and_dubber(tmp_path: Path) -> None:
 
     dub_language_segments(seg_file, "vi", vi_cfg, settings, 2.0, tmp_path / "out", worker=_FakeWorker(), scratch_dir=tmp_path / "sc")  # type: ignore[arg-type]
     assert seen_texts == ["Năm mười lăm tuổi"]
+
+
+def test_resolve_agent_hub_and_remote_routing(tmp_path: Path) -> None:
+    import threading
+    from yt_autodub.resolve_agent_hub import ResolveAgentHub, is_local_client, normalize_ip
+
+    assert normalize_ip("::ffff:192.168.1.50") == "192.168.1.50"
+    assert is_local_client("127.0.0.1") is True
+    assert is_local_client("198.51.100.42") is False
+
+    hub = ResolveAgentHub()
+    hub.touch_agent("win-edit-1", "EDITOR-PC", "::ffff:198.51.100.42", "Windows")
+    mode, ag = hub.resolve_target("198.51.100.42", "auto")
+    assert mode == "agent" and ag is not None and ag.agent_id == "win-edit-1"
+    mode_miss, _ = hub.resolve_target("198.51.100.99", "auto")
+    assert mode_miss == "missing_agent"
+
+    out_root = tmp_path / "nas"
+    settings_file = tmp_path / "settings.yaml"
+    s = load_settings("config/settings.yaml")
+    s.paths.output_root = str(out_root)
+    s.paths.cache_root = str(tmp_path / "cache")
+    save_settings(s, settings_file)
+
+    app = create_app(settings_path=settings_file, languages_path="config/languages.yaml")
+    client = TestClient(app)
+
+    st = client.get("/api/resolve/status")
+    assert st.status_code == 200
+    assert st.json()["is_local"] is True
+
+    sc = client.get("/api/resolve/agent/script.py")
+    assert sc.status_code == 200
+    compile(sc.text, "publishdeck_resolve_agent.py", "exec")
+
+    bat = client.get("/api/resolve/agent/download?os=windows")
+    assert bat.status_code == 200 and "publishdeck_resolve_agent.py" in bat.text
+    cmd_mac = client.get("/api/resolve/agent/download?os=macos")
+    assert cmd_mac.status_code == 200 and "python3" in cmd_mac.text
+
+    # Register remote agent and dispatch inspect command via background poll
+    assert client.post("/api/resolve/agent/heartbeat", json={"agent_id": "mac-1", "hostname": "MacStudio", "os_name": "Darwin"}).status_code == 200
+
+    def _agent_worker() -> None:
+        r_poll = client.post("/api/resolve/agent/poll", json={"agent_id": "mac-1", "hostname": "MacStudio", "os_name": "Darwin", "timeout": 2.0})
+        cmd = r_poll.json()["command"]
+        if cmd:
+            client.post(
+                f"/api/resolve/agent/result/{cmd['cmd_id']}",
+                json={
+                    "ok": True,
+                    "result": {
+                        "running": True,
+                        "project_name": "RemoteProj",
+                        "timeline_name": "TL_1",
+                        "fps": 30.0,
+                        "duration_sec": 12.0,
+                        "audio_tracks": [{"index": 1, "name": "VO", "enabled": True, "role": "vo"}],
+                    },
+                },
+            )
+
+    t = threading.Thread(target=_agent_worker, daemon=True)
+    t.start()
+    r_tl = client.get("/api/resolve/timeline?agent_id=mac-1")
+    t.join(timeout=3.0)
+    assert r_tl.status_code == 200
+    data = r_tl.json()
+    assert data["running"] is True
+    assert data["project_name"] == "RemoteProj"
+    assert "MacStudio" in data["host_label"]
