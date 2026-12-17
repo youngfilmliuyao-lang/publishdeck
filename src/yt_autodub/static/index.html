@@ -218,7 +218,7 @@
         <!-- DaVinci Resolve 1-Click Export -->
         <div class="card">
           <h3>达芬奇一键导出（当前电脑工程）</h3>
-          <p class="muted" style="margin-top:0;">直接读取当前打开本窗口的这台电脑上已运行的 DaVinci Resolve 时间线，一键导出无声母版视频、人声干声(VO)、背景音乐+音效(M&amp;E)与原字幕。</p>
+          <p class="muted" style="margin-top:0;">直接读取当前打开本窗口的这台电脑上已运行的 DaVinci Resolve 时间线，一键导出 H.265 无声母版视频、24-bit WAV 人声干声(VO)与音乐音效(M&amp;E)和原字幕。</p>
           <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;">
             <select id="resolve-target-agent" style="flex:1;min-width:170px;padding:5px;font-size:12px;">
               <option value="auto">自动匹配当前电脑</option>
@@ -243,7 +243,13 @@
           </div>
           <div id="resolve-info" style="margin-top:10px;font-size:13px;"></div>
           <div id="resolve-tracks" style="margin-top:8px;"></div>
-          <button class="btn ok" id="btn-resolve-export" style="margin-top:10px;display:none;" onclick="exportFromResolve()">一键导出到本期 inputs</button>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px;">
+            <select id="resolve-video-codec" style="width:175px;padding:5px;font-size:12px;">
+              <option value="h265" selected>视频编码: H.265 (默认)</option>
+              <option value="h264">视频编码: H.264</option>
+            </select>
+            <button class="btn ok" id="btn-resolve-export" style="display:none;" onclick="exportFromResolve()">一键导出到本期 inputs</button>
+          </div>
         </div>
 
         <!-- YouTube Pull -->
@@ -852,7 +858,13 @@
       try {
         const res = await fetch('/api/resolve/export', {
           method:'POST', headers:{'Content-Type':'application/json'},
-          body: JSON.stringify({ ...currentEp, vo_tracks: vo, me_tracks: me, agent_id: agentId })
+          body: JSON.stringify({
+            ...currentEp,
+            vo_tracks: vo,
+            me_tracks: me,
+            video_codec: document.getElementById('resolve-video-codec')?.value || 'h265',
+            agent_id: agentId,
+          })
         });
         if (!res.ok) { infoEl.innerHTML = oldHtml; alert('导出失败: ' + await res.text()); return; }
         const d = await res.json();

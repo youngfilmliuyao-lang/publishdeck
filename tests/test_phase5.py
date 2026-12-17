@@ -737,3 +737,28 @@ def test_resolve_agent_unc_and_wav_status_wait(tmp_path: Path, monkeypatch: pyte
     assert ("format", "wav", "LinearPCM") in mp.events
     ra._render_and_wait(mp, {"CustomName": "stem_vo", "ExportVideo": False, "ExportAudio": True})
     assert mp._polls == 3
+
+
+def test_select_video_format_h265_and_h264_fallback() -> None:
+    import yt_autodub.resolve_agent as ra
+
+    class _VideoMockProject:
+        def __init__(self, accept_h265: bool) -> None:
+            self.accept_h265 = accept_h265
+            self.calls: list[tuple[str, str]] = []
+
+        def SetRenderSettings(self, d): return True
+        def GetRenderCodecs(self, ext): return {"H.264": "H264", "H.265": "H265"}
+        def SetCurrentRenderFormatAndCodec(self, fmt, codec):
+            self.calls.append((fmt, codec))
+            if "265" in codec and not self.accept_h265:
+                return False
+            return True
+
+    p_hevc = _VideoMockProject(accept_h265=True)
+    assert ra._select_video_format(p_hevc, "h265") == "H265"
+    assert p_hevc.calls == [("mp4", "H265")]
+
+    p_fallback = _VideoMockProject(accept_h265=False)
+    assert ra._select_video_format(p_fallback, "h265") == "H264"
+    assert p_fallback.calls == [("mp4", "H265"), ("mp4", "H264")]

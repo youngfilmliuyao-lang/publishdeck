@@ -126,23 +126,36 @@ def handle_inspect() -> dict[str, Any]:
     }
 
 
-def _select_video_format(project: Any) -> None:
+def _select_video_format(project: Any, video_codec: str = "h265") -> str:
     project.SetRenderSettings({"ExportVideo": True, "ExportAudio": False})
-    codec = "H264"
+    want_h265 = video_codec.lower().strip() in ("h265", "hevc", "265")
+    vals: list[str] = []
     if hasattr(project, "GetRenderCodecs"):
         try:
             codecs = project.GetRenderCodecs("mp4") or {}
-            vals = list(codecs.values())
-            if "H264" in vals:
-                codec = "H264"
-            else:
-                for v in vals:
-                    if "h264" in str(v).lower() or "264" in str(v).lower():
-                        codec = str(v)
-                        break
+            vals = [str(v) for v in codecs.values()]
         except Exception:
-            pass
-    project.SetCurrentRenderFormatAndCodec("mp4", codec)
+            vals = []
+
+    def _pick(targets: tuple[str, ...], default_name: str) -> str:
+        for exact in targets:
+            if exact in vals:
+                return exact
+        for v in vals:
+            low = v.lower()
+            if any(t.lower() in low for t in targets):
+                return v
+        return default_name
+
+    if want_h265:
+        c265 = _pick(("H265", "hevc", "265"), "H265")
+        ok = project.SetCurrentRenderFormatAndCodec("mp4", c265)
+        if ok is not False:
+            return c265
+
+    c264 = _pick(("H264", "264"), "H264")
+    project.SetCurrentRenderFormatAndCodec("mp4", c264)
+    return c264
 
 
 def _select_audio_wav_format(project: Any) -> str:
@@ -386,6 +399,7 @@ def handle_export(server_url: str, payload: dict[str, Any]) -> dict[str, Any]:
     me_tracks = [int(x) for x in payload.get("me_tracks", [])]
     export_video = bool(payload.get("export_video", True))
     export_srt = bool(payload.get("export_srt", True))
+    video_codec = str(payload.get("video_codec") or "h265")
     inputs_dir_str = str(payload.get("inputs_dir", ""))
     channel_folder = str(payload.get("channel_folder", ""))
     episode_folder = str(payload.get("episode_folder", ""))
@@ -404,8 +418,8 @@ def handle_export(server_url: str, payload: dict[str, Any]) -> dict[str, Any]:
     staged_files: dict[str, Path] = {}
     try:
         if export_video:
-            print("[PublishDeck Resolve Agent] [1/4] 渲染无声母版视频 (master_video.mp4)...")
-            _select_video_format(project)
+            selected_codec = _select_video_format(project, video_codec)
+            print(f"[PublishDeck Resolve Agent] [1/4] 渲染无声母版视频 (master_video.mp4, 编码: {selected_codec})...")
             _render_and_wait(
                 project,
                 {

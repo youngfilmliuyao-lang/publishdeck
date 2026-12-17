@@ -39,6 +39,13 @@ def probe_video_codec(video_path: str | Path) -> str:
     return res.stdout.strip()
 
 
+def _safe_probe_video_codec(video_path: str | Path) -> str:
+    try:
+        return probe_video_codec(video_path).lower()
+    except Exception:
+        return ""
+
+
 def mix_audio_tracks(
     dub_wav: str | Path,
     out_wav: str | Path,
@@ -157,6 +164,7 @@ def mux_video_audio(
         "1:a:0",
         "-c:v",
         "copy",
+        *(["-tag:v", "hvc1"] if _safe_probe_video_codec(master_video) in ("hevc", "h265") else []),
         "-c:a",
         "aac",
         "-b:a",

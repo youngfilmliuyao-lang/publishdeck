@@ -144,6 +144,7 @@ class ResolveExportRequest(BaseModel):
     me_tracks: list[int] = Field(default_factory=list)
     export_video: bool = True
     export_srt: bool = True
+    video_codec: Literal["h265", "h264"] = "h265"
     agent_id: str | None = None
 
 
@@ -1025,6 +1026,7 @@ def create_app(
                         "me_tracks": body.me_tracks,
                         "export_video": body.export_video,
                         "export_srt": body.export_srt,
+                        "video_codec": body.video_codec,
                     },
                     timeout=1800.0,
                 )
@@ -1044,6 +1046,7 @@ def create_app(
                 me_tracks=body.me_tracks,
                 export_video=body.export_video,
                 export_srt=body.export_srt,
+                video_codec=body.video_codec,
             )
             return {**res, "inputs": _inputs_checklist(inputs_dir)}
         except Exception as exc:
