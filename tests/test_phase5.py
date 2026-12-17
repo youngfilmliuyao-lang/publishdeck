@@ -1001,3 +1001,31 @@ def test_episode_inspect_readonly_endpoint(tmp_path: Path) -> None:
     assert d2["inputs"]["master_video"] is False
     assert d2["lang_status"]["en"]["completed"] is True
     assert d2["source_meta"]["title"] == "Real Title"
+
+
+def test_link_youtube_endpoint_and_scan_video_id(tmp_path: Path) -> None:
+    settings_file = tmp_path / "settings.yaml"
+    s = load_settings("config/settings.yaml")
+    out_root = tmp_path / "nas"
+    s.paths.output_root = str(out_root)
+    save_settings(s, settings_file)
+    ch = out_root / "ChanA"
+    (ch / "EP001" / "inputs").mkdir(parents=True)
+    (ch / "channel_index.json").write_text(
+        '[{"video_id": "abc123", "title": "My Title", "episode_folder": "20261201_abc123_My Title"}]', encoding="utf-8"
+    )
+    client = TestClient(create_app(settings_path=settings_file, languages_path="config/languages.yaml"))
+
+    r = client.post("/api/episodes/link-youtube", json={"channel_folder": "ChanA", "episode_folder": "EP001", "video_id": "abc123"})
+    assert r.status_code == 200
+    assert (ch / "EP001" / "episode_meta.json").exists()
+    eps = {c["channel"]: c["episodes"] for c in __import__("yt_autodub.job_manager", fromlist=["x"]).scan_channels(out_root)}
+    assert eps["ChanA"][0]["video_id"] == "abc123"
+
+    (ch / "EP002" / "inputs").mkdir(parents=True)
+    dup = client.post("/api/episodes/link-youtube", json={"channel_folder": "ChanA", "episode_folder": "EP002", "video_id": "abc123"})
+    assert dup.status_code == 400
+
+    r2 = client.post("/api/episodes/link-youtube", json={"channel_folder": "ChanA", "episode_folder": "EP001", "video_id": "abc123", "rename_to_yt": True})
+    assert r2.status_code == 200
+    assert (ch / "20261201_abc123_My Title" / "episode_meta.json").exists()

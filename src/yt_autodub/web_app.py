@@ -125,6 +125,13 @@ class RenameEpisodeRequest(BaseModel):
     new_name: str
 
 
+class LinkYouTubeRequest(BaseModel):
+    channel_folder: str
+    episode_folder: str
+    video_id: str
+    rename_to_yt: bool = False
+
+
 class DeleteEpisodeRequest(BaseModel):
     channel_folder: str
     episode_folder: str
@@ -844,6 +851,55 @@ def create_app(
             "new_episode": new_dir.name,
             "episode_dir": str(new_dir),
         }
+
+    @app.post("/api/episodes/link-youtube")
+    def api_link_youtube(body: LinkYouTubeRequest) -> dict[str, Any]:
+        settings = load_settings(s_path)
+        vid = body.video_id.strip()
+        if not vid:
+            raise HTTPException(status_code=400, detail="video_id 不能为空")
+        ep_dir = resolve_episode_dir(settings.paths.output_root, body.channel_folder, body.episode_folder)
+        if not ep_dir.is_dir():
+            raise HTTPException(status_code=404, detail=f"未找到节目目录: {ep_dir}")
+        _ensure_no_active_job(body.channel_folder, body.episode_folder)
+        ch_dir = ep_dir.parent
+        for sib in ch_dir.iterdir():
+            if sib.is_dir() and sib != ep_dir and (sib / "episode_meta.json").exists():
+                try:
+                    if (json.loads((sib / "episode_meta.json").read_text(encoding="utf-8")) or {}).get("video_id") == vid:
+                        raise HTTPException(status_code=400, detail=f"该 YT 视频已关联到另一本地节目: {sib.name}")
+                except HTTPException:
+                    raise
+                except Exception:
+                    pass
+        yt_ep: dict[str, Any] = {}
+        idx_file = ch_dir / "channel_index.json"
+        if idx_file.exists():
+            try:
+                yt_ep = next((e for e in json.loads(idx_file.read_text(encoding="utf-8")) if e.get("video_id") == vid), {})
+            except Exception:
+                yt_ep = {}
+        meta_file = ep_dir / "episode_meta.json"
+        meta: dict[str, Any] = {}
+        if meta_file.exists():
+            try:
+                meta = json.loads(meta_file.read_text(encoding="utf-8")) or {}
+            except Exception:
+                meta = {}
+        meta.update({"mode": "existing", "video_id": vid, "channel_folder": body.channel_folder})
+        if yt_ep.get("title"):
+            meta["title"] = yt_ep["title"]
+        final_dir = ep_dir
+        if body.rename_to_yt and yt_ep.get("episode_folder"):
+            target = resolve_episode_dir(settings.paths.output_root, body.channel_folder, str(yt_ep["episode_folder"]))
+            if target != ep_dir:
+                if target.exists():
+                    raise HTTPException(status_code=400, detail=f"目标文件夹已存在: {target.name}")
+                ep_dir.rename(target)
+                final_dir = target
+        meta["episode_folder"] = final_dir.name
+        (final_dir / "episode_meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        return {"ok": True, "episode_folder": final_dir.name, "episode_dir": str(final_dir), "video_id": vid}
 
     @app.post("/api/episodes/delete")
     def api_delete_episode(body: DeleteEpisodeRequest) -> dict[str, Any]:

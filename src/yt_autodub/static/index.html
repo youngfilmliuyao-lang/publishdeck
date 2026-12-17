@@ -206,6 +206,17 @@
           <div class="preview-path" id="st-path-preview" style="flex:1;">准备中...</div>
           <button class="btn secondary" id="btn-st-rename-ep" style="display:none;padding:6px 10px;font-size:12px;" onclick="renameCurrentStudioEpisode()">✏️ 重命名</button>
           <button class="btn secondary" id="btn-st-del-ep" style="display:none;padding:6px 10px;font-size:12px;color:var(--danger);" onclick="deleteCurrentStudioEpisode()">🗑️ 删除本期</button>
+          <button class="btn secondary" id="btn-st-link-yt" style="display:none;padding:6px 10px;font-size:12px;" onclick="toggleLinkYtBox()">🔗 关联 YT 视频</button>
+        </div>
+        <div id="link-yt-box" style="display:none;margin-top:10px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font-size:13px;">
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+            <span>本地节目已上传到 YouTube？选择对应的线上视频：</span>
+            <select id="link-yt-select" style="flex:1;min-width:260px;padding:5px;font-size:12px;"></select>
+            <label class="lang-pill"><input type="checkbox" id="link-yt-rename"> 同时把文件夹名规范化为 YT 格式</label>
+            <button class="btn" style="padding:6px 12px;font-size:12px;" onclick="linkYouTubeVideo()">确认关联</button>
+            <span id="link-yt-msg" class="muted"></span>
+          </div>
+          <div class="muted" style="margin-top:6px;">关联只写入 episode_meta.json，素材与成片原封不动；默认保留原文件夹名。</div>
         </div>
         <div class="chk-wrap" id="inputs-checklist" style="margin-top:12px;"></div>
         <div style="margin-top:12px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding-top:10px;border-top:1px solid var(--line);">
@@ -711,7 +722,7 @@
       }
     }
 
-    async function refreshChannels() {
+    async function refreshChannels(autoInspect = true) {
       const res = await fetch('/api/channels');
       const data = await res.json();
       channelsData = data.channels || [];
@@ -723,7 +734,7 @@
         ? enabledCh.map(c => `<option value="${c.folder_name}">${c.title} (${c.source})</option>`).join('')
         : '<option value="DemoChannel">DemoChannel (默认)</option>';
       if (prev && Array.from(sel.options).some(o => o.value === prev)) sel.value = prev;
-      onChannelChange();
+      onChannelChange(true, autoInspect);
 
       const mgr = document.getElementById('channels-manage-list');
       mgr.innerHTML = channelsData.map(c => `
@@ -769,7 +780,7 @@
 
         for (const e of localList) {
           const nf = normFolder(e.episode);
-          let dup = syncedFolders.has(nf);
+          let dup = syncedFolders.has(nf) || (e.video_id && syncedVids.has(e.video_id));
           if (!dup) {
             for (const vid of syncedVids) {
               if (nf.includes(`_${vid}_`)) { dup = true; break; }
@@ -782,7 +793,7 @@
         for (const e of syncedList) {
           const nf = normFolder(e.episode_folder);
           const matchedLocal = localList.find(l => normFolder(l.episode) === nf)
-            || (e.video_id ? localList.find(l => normFolder(l.episode).includes(`_${e.video_id}_`)) : null);
+            || (e.video_id ? localList.find(l => l.video_id === e.video_id || normFolder(l.episode).includes(`_${e.video_id}_`)) : null);
           const prefix = matchedLocal ? '[YT · 本地已有]' : '[YT]';
           items.push({ folder: matchedLocal ? matchedLocal.episode : nf, label: `${prefix} ${e.title} (${e.video_id})`, vid: e.video_id });
         }
@@ -800,6 +811,10 @@
       document.getElementById('ep-exist-wrap').style.display = m === 'existing' ? 'block' : 'none';
       const prepBtn = document.getElementById('btn-st-prepare');
       if (prepBtn) prepBtn.style.display = m === 'new' ? 'inline-block' : 'none';
+      if (m === 'existing' && autoInspect) {
+        refreshChannels(true);
+        return;
+      }
       if (m === 'new') {
         const typedEp = document.getElementById('st-ep-new').value.trim() || 'EP001';
         if (currentEp.episode_folder && currentEp.episode_folder !== typedEp) {
@@ -815,13 +830,67 @@
 
     let inspectSeq = 0;
 
+    function updateLinkYtButton(exists) {
+      const btn = document.getElementById('btn-st-link-yt');
+      const box = document.getElementById('link-yt-box');
+      let show = false;
+      if (exists && document.getElementById('st-mode').value === 'existing') {
+        const sel = document.getElementById('st-ep-exist');
+        const opt = sel.options[sel.selectedIndex];
+        show = !!opt && !(opt.dataset.vid || '');
+      }
+      btn.style.display = show ? 'inline-block' : 'none';
+      if (!show) box.style.display = 'none';
+    }
+
+    function toggleLinkYtBox() {
+      const box = document.getElementById('link-yt-box');
+      if (box.style.display === 'block') { box.style.display = 'none'; return; }
+      const chObj = channelsData.find(c => c.folder_name === document.getElementById('st-channel').value);
+      const normFolder = s => String(s || '').trim().replace(/[. ]+$/, '');
+      const localList = (chObj && chObj.local_episodes) || [];
+      const unlinked = ((chObj && chObj.synced_episodes) || []).filter(e => !localList.some(l =>
+        normFolder(l.episode) === normFolder(e.episode_folder) || l.video_id === e.video_id || normFolder(l.episode).includes(`_${e.video_id}_`)));
+      const cur = document.getElementById('st-ep-exist').value;
+      const norm = s => String(s || '').toLowerCase().replace(/[\s\W_]+/g, '');
+      const key = norm(cur).slice(0, 10);
+      const scored = unlinked.map(e => ({ e, hit: key.length >= 4 && norm(e.title).includes(key) }))
+        .sort((a, b) => (b.hit - a.hit) || String(b.e.published_at).localeCompare(String(a.e.published_at)));
+      const sel = document.getElementById('link-yt-select');
+      sel.innerHTML = scored.length
+        ? scored.map(x => `<option value="${escAttr(x.e.video_id)}">${x.hit ? '★推荐 ' : ''}${escAttr(x.e.title)} (${escAttr(x.e.video_id)})</option>`).join('')
+        : '<option value="">暂无未关联的线上视频（请先到设置同步节目库）</option>';
+      document.getElementById('link-yt-msg').textContent = '';
+      box.style.display = 'block';
+    }
+
+    async function linkYouTubeVideo() {
+      const vid = document.getElementById('link-yt-select').value;
+      const msg = document.getElementById('link-yt-msg');
+      if (!vid) { msg.textContent = '请选择线上视频'; return; }
+      const ch = document.getElementById('st-channel').value;
+      const ep = document.getElementById('st-ep-exist').value;
+      const res = await fetch('/api/episodes/link-youtube', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ channel_folder: ch, episode_folder: ep, video_id: vid, rename_to_yt: document.getElementById('link-yt-rename').checked })
+      });
+      if (!res.ok) { msg.textContent = '关联失败: ' + await res.text(); return; }
+      const d = await res.json();
+      document.getElementById('link-yt-box').style.display = 'none';
+      await refreshChannels(false);
+      const existSel = document.getElementById('st-ep-exist');
+      const opt = Array.from(existSel.options).find(o => o.dataset.vid === vid);
+      if (opt) existSel.value = opt.value;
+      updateEpisodePreview(true, true);
+    }
+
     async function inspectSelectedEpisode(shouldSave = true) {
       if (document.getElementById('st-mode').value !== 'existing') return;
       const ch = document.getElementById('st-channel').value;
       const ep = document.getElementById('st-ep-exist').value;
       currentEp = { channel_folder: '', episode_folder: '' };
-      if (!ch || !ep) {
-        document.getElementById('inputs-checklist').innerHTML = '';
+      updateLinkYtButton(false);
+      if (!ch || !ep) {        document.getElementById('inputs-checklist').innerHTML = '';
         document.getElementById('btn-st-rename-ep').style.display = 'none';
         document.getElementById('btn-st-del-ep').style.display = 'none';
         renderTargetCheckboxes();
@@ -840,6 +909,7 @@
           document.getElementById('btn-st-del-ep').style.display = 'inline-block';
           renderTargetCheckboxes(d.lang_status);
           fillFormFromData(d, true);
+          updateLinkYtButton(true);
           if (shouldSave) saveStudioState({ opened: true, currentEp });
         } else {
           document.getElementById('st-path-preview').textContent = `${d.episode_dir}（尚未创建，拉取/上传素材时自动建立）`;
@@ -926,10 +996,12 @@
         body: JSON.stringify({ channel_folder: ch, mode: m, episode_name: ep, video_id: vid })
       });
       const d = await res.json();
+      await refreshChannels(false);
       currentEp = { channel_folder: ch, episode_folder: d.episode_folder };
       document.getElementById('st-path-preview').textContent = d.episode_dir;
       document.getElementById('btn-st-rename-ep').style.display = 'inline-block';
       document.getElementById('btn-st-del-ep').style.display = 'inline-block';
+      updateLinkYtButton(d.exists !== false);
       renderChecklist(d.inputs);
       renderTargetCheckboxes(d.lang_status);
       fillFormFromData(d);

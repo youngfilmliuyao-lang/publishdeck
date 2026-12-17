@@ -207,6 +207,13 @@ def scan_channels(output_root: str | Path) -> list[dict[str, Any]]:
             ]
             has_board = (ep_dir / "review_board.html").exists()
             has_inputs = (ep_dir / "inputs").is_dir()
+            linked_vid = None
+            meta_file = ep_dir / "episode_meta.json"
+            if meta_file.exists():
+                try:
+                    linked_vid = (json.loads(meta_file.read_text(encoding="utf-8")) or {}).get("video_id") or None
+                except Exception:
+                    linked_vid = None
             if not langs_found and not job_data and not has_board and not has_inputs:
                 continue
             episodes.append(
@@ -216,6 +223,7 @@ def scan_channels(output_root: str | Path) -> list[dict[str, Any]]:
                     "languages": langs_found,
                     "has_review_board": has_board,
                     "has_inputs": has_inputs,
+                    "video_id": linked_vid,
                     "status": job_data.get(
                         "status",
                         "ready" if langs_found else ("inputs_only" if has_inputs else "unknown"),
