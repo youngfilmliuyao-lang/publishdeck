@@ -141,7 +141,8 @@ class PullYouTubeEpisodeRequest(BaseModel):
     pull_srt: bool = True
     pull_video: bool = False
     pull_meta: bool = True
-    pull_thumb_ocr: bool = True
+    pull_thumb: bool = True
+    pull_thumb_ocr: bool = False
     max_height: int = 1080
 
 
@@ -920,17 +921,18 @@ def create_app(
                     max_height=body.max_height,
                 )
                 pulled.append("master_video.mp4")
-            if body.pull_thumb_ocr:
+            if body.pull_thumb or body.pull_thumb_ocr:
                 ref_img = pull_thumbnail_image(body.video_id, inputs_dir / "thumb_ref.jpg")
                 pulled.append("thumb_ref.jpg")
-                tmpl = load_thumbnail_template("config/thumbnail_template.example.yaml")
-                with create_llm_client(settings) as client:
-                    slots = extract_thumbnail_text(ref_img, tmpl, client)
-                    client.unload()
-                (inputs_dir / "thumb_copy.json").write_text(
-                    json.dumps(slots, ensure_ascii=False, indent=2), encoding="utf-8"
-                )
-                pulled.append("thumb_copy.json")
+                if body.pull_thumb_ocr:
+                    tmpl = load_thumbnail_template("config/thumbnail_template.example.yaml")
+                    with create_llm_client(settings) as client:
+                        slots = extract_thumbnail_text(ref_img, tmpl, client)
+                        client.unload()
+                    (inputs_dir / "thumb_copy.json").write_text(
+                        json.dumps(slots, ensure_ascii=False, indent=2), encoding="utf-8"
+                    )
+                    pulled.append("thumb_copy.json")
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {

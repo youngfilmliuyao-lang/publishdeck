@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import uuid
@@ -48,6 +49,96 @@ class EpisodeJobSpec(BaseModel):
     glossary_path: Path | None = None
     skip_existing: bool = True
     auto_separate_vocals: bool = False
+
+
+def _file_sig(p: Path | None, hash_small_bytes: int = 2_000_000) -> str:
+    if p is None or not p.exists() or not p.is_file():
+        return ""
+    st = p.stat()
+    if st.st_size <= hash_small_bytes:
+        digest = hashlib.sha256(p.read_bytes()).hexdigest()[:16]
+        return f"{st.st_size}:{digest}"
+    return f"{st.st_size}:{st.st_mtime_ns}"
+
+
+def _json_sig(obj: Any) -> str:
+    raw = json.dumps(obj, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _load_fp(lang_dir: Path, code: str) -> dict[str, str]:
+    fp_file = lang_dir / f"build_fingerprints_{code}.json"
+    if not fp_file.exists():
+        return {}
+    try:
+        data = json.loads(fp_file.read_text(encoding="utf-8"))
+        return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_fp(lang_dir: Path, code: str, fp: dict[str, str]) -> None:
+    lang_dir.mkdir(parents=True, exist_ok=True)
+    (lang_dir / f"build_fingerprints_{code}.json").write_text(
+        json.dumps(fp, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+def _compute_lang_fingerprints(
+    spec: EpisodeJobSpec,
+    code: str,
+    lang_cfg: LanguageConfig,
+    settings: Settings,
+    master_dur: float,
+    glossary_path: Path | None,
+    source_meta: YouTubeMetadata | None,
+    source_slots: dict[str, str] | None,
+    thumb_strategy: str | None,
+) -> dict[str, str]:
+    gl_sig = _file_sig(glossary_path)
+    srt_fp = _json_sig({"src": _file_sig(spec.source_srt), "lang": code, "src_lang": spec.source_lang, "glossary": gl_sig})
+    meta_fp = _json_sig({"meta": source_meta.model_dump() if source_meta else None, "lang": code, "src_lang": spec.source_lang, "glossary": gl_sig})
+    dub_fp = _json_sig({
+        "srt_fp": srt_fp,
+        "voice": lang_cfg.voice,
+        "engine": lang_cfg.tts_engine,
+        "lang": lang_cfg.voice_rtx_lang,
+        "pron": lang_cfg.pronunciation_map,
+        "dur": round(master_dur, 2),
+    })
+    mix_fp = _json_sig({
+        "dub_fp": dub_fp,
+        "vid": _file_sig(spec.master_video),
+        "me": _file_sig(spec.me_wav),
+        "bgm": _file_sig(spec.bgm_wav),
+        "sfx": _file_sig(spec.sfx_wav),
+    })
+    thumb_fp = _json_sig({
+        "strategy": thumb_strategy,
+        "ref": _file_sig(spec.thumb_ref),
+        "base": _file_sig(spec.thumb_base),
+        "slots": source_slots,
+        "model": settings.thumbnail.gemini_image_model,
+        "size": settings.thumbnail.image_size,
+        "lang": code,
+    })
+    return {"srt": srt_fp, "meta": meta_fp, "dub": dub_fp, "mix": mix_fp, "thumb": thumb_fp}
+
+
+def _stage_unchanged(
+    prev_fp: dict[str, str],
+    cur_fp: dict[str, str],
+    key: str,
+    output_exists: bool,
+    skip_existing: bool,
+    extra_force: bool = False,
+) -> bool:
+    if not skip_existing or not output_exists or extra_force:
+        return False
+    if key in prev_fp:
+        return prev_fp[key] == cur_fp[key]
+    return True
 
 
 def _write_mix_meta(
@@ -197,6 +288,7 @@ def execute_episode_pipeline(
 
     segments_by_lang: dict[str, Path] = {}
     thumb_copies_by_lang: dict[str, dict[str, str]] = {}
+    lang_plan: dict[str, dict[str, Any]] = {}
 
     try:
         with create_llm_client(settings) as client:
@@ -210,17 +302,50 @@ def execute_episode_pipeline(
                     thumb_out = lang_dir / f"thumb_{code}.png"
                     thumb_copy_out = lang_dir / f"thumb_copy_{code}.json"
 
-                    need_srt = not (spec.skip_existing and seg_file.exists())
-                    need_meta = source_meta is not None and not (spec.skip_existing and meta_out.exists())
-                    need_thumb_copy = (
-                        thumb_strategy == "template"
-                        and tmpl is not None
-                        and source_slots is not None
-                        and not (spec.skip_existing and thumb_out.exists())
+                    prev_fp = _load_fp(lang_dir, code)
+                    cur_fp = _compute_lang_fingerprints(
+                        spec, code, langs[code], settings, master_dur, glossary_path, source_meta, source_slots, thumb_strategy
                     )
 
+                    need_srt = not _stage_unchanged(prev_fp, cur_fp, "srt", seg_file.exists(), spec.skip_existing)
+                    need_meta = source_meta is not None and not _stage_unchanged(prev_fp, cur_fp, "meta", meta_out.exists(), spec.skip_existing)
+                    need_thumb = thumb_strategy is not None and not _stage_unchanged(prev_fp, cur_fp, "thumb", thumb_out.exists(), spec.skip_existing)
+                    need_thumb_copy = thumb_strategy == "template" and tmpl is not None and source_slots is not None and need_thumb
+
+                    dub_wav = lang_dir / f"dub_aligned_{code}.wav"
+                    manifest_path = lang_dir / f"dub_manifest_{code}.json"
+                    need_dub = need_srt or not _stage_unchanged(
+                        prev_fp, cur_fp, "dub", dub_wav.exists() and manifest_path.exists(), spec.skip_existing
+                    )
+                    final_srt = lang_dir / f"final_{code}.srt"
+                    final_vtt = lang_dir / f"final_{code}.vtt"
+                    need_align = need_dub or not (spec.skip_existing and final_srt.exists() and final_vtt.exists())
+
+                    final_mp4 = lang_dir / f"final_{code}.mp4"
+                    has_bg_now = any(p is not None and p.exists() for p in (spec.me_wav, spec.bgm_wav, spec.sfx_wav))
+                    legacy_dry_upgrade = False
+                    if has_bg_now and "mix" not in prev_fp:
+                        mm_file = lang_dir / f"mix_meta_{code}.json"
+                        if mm_file.exists():
+                            try:
+                                legacy_dry_upgrade = not bool(json.loads(mm_file.read_text(encoding="utf-8")).get("has_bgm_sfx", False))
+                            except Exception:
+                                pass
+                    need_mix = need_dub or not _stage_unchanged(
+                        prev_fp, cur_fp, "mix", final_mp4.exists(), spec.skip_existing, extra_force=legacy_dry_upgrade
+                    )
+
+                    lang_plan[code] = {
+                        "prev_fp": prev_fp,
+                        "cur_fp": cur_fp,
+                        "need_dub": need_dub,
+                        "need_align": need_align,
+                        "need_mix": need_mix,
+                        "need_thumb": need_thumb,
+                    }
+
                     if not (need_srt or need_meta or need_thumb_copy):
-                        _emit("translating", f"Skipping LLM translation for [{code}] (already exists)")
+                        _emit("translating", f"Skipping LLM translation for [{code}] (unchanged)")
                         segments_by_lang[code] = seg_file
                         continue
 
@@ -240,6 +365,8 @@ def execute_episode_pipeline(
                             on_chunk_progress=lambda done, total, c=code: _emit("translating", f"[{c}] SRT chunk {done}/{total}"),
                         )
                         segments_by_lang[code] = seg_out
+                        prev_fp["srt"] = cur_fp["srt"]
+                        _save_fp(lang_dir, code, prev_fp)
                     else:
                         segments_by_lang[code] = seg_file
 
@@ -256,6 +383,8 @@ def execute_episode_pipeline(
                             json.dumps(t_meta.model_dump(), ensure_ascii=False, indent=2),
                             encoding="utf-8",
                         )
+                        prev_fp["meta"] = cur_fp["meta"]
+                        _save_fp(lang_dir, code, prev_fp)
 
                     if need_thumb_copy and tmpl is not None and source_slots is not None:
                         t_slots = transcreate_thumbnail_copy(
@@ -285,8 +414,8 @@ def execute_episode_pipeline(
             for code, seg_path in segments_by_lang.items():
                 dub_wav = out / code / f"dub_aligned_{code}.wav"
                 manifest_path = out / code / f"dub_manifest_{code}.json"
-                if spec.skip_existing and dub_wav.exists() and manifest_path.exists():
-                    _emit("dubbing", f"Skipping VoiceRTX dubbing for [{code}] (already exists)")
+                if not lang_plan[code]["need_dub"] and dub_wav.exists() and manifest_path.exists():
+                    _emit("dubbing", f"Skipping VoiceRTX dubbing for [{code}] (unchanged)")
                     dub_outputs[code] = (dub_wav, manifest_path)
                 else:
                     pending_dub[code] = seg_path
@@ -304,14 +433,20 @@ def execute_episode_pipeline(
                     scratch_dir=work_dir / "segs",
                 )
                 dub_outputs.update(new_dubs)
+                for code in new_dubs:
+                    lp = lang_plan[code]
+                    lp["prev_fp"]["dub"] = lp["cur_fp"]["dub"]
+                    _save_fp(out / code, code, lp["prev_fp"])
 
         for code in spec.targets:
             dub_wav, manifest_path = dub_outputs[code]
             lang_dir = out / code
-            final_srt = lang_dir / f"final_{code}.srt"
-            final_vtt = lang_dir / f"final_{code}.vtt"
-            if spec.skip_existing and final_srt.exists() and final_vtt.exists():
-                _emit("aligning", f"Skipping forced-alignment for [{code}] (already exists)")
+            lp = lang_plan[code]
+            prev_fp = lp["prev_fp"]
+            cur_fp = lp["cur_fp"]
+
+            if not lp["need_align"]:
+                _emit("aligning", f"Skipping forced-alignment for [{code}] (unchanged)")
             else:
                 _emit("aligning", f"Forced-aligning subtitles for [{code}] via MMS_FA")
                 regenerate_subtitles(
@@ -326,8 +461,8 @@ def execute_episode_pipeline(
                 )
 
             final_mp4 = lang_dir / f"final_{code}.mp4"
-            if spec.skip_existing and final_mp4.exists():
-                _emit("mixing", f"Skipping audio mix & mux for [{code}] (already exists)")
+            if not lp["need_mix"]:
+                _emit("mixing", f"Skipping audio mix & mux for [{code}] (unchanged)")
             else:
                 _emit("mixing", f"Mixing audio & lossless muxing for [{code}]")
                 mix_wav = mix_audio_tracks(
@@ -345,10 +480,12 @@ def execute_episode_pipeline(
                     out_mp4=final_mp4,
                     master_duration=master_dur,
                 )
+                prev_fp["mix"] = cur_fp["mix"]
+                _save_fp(lang_dir, code, prev_fp)
 
             thumb_png = lang_dir / f"thumb_{code}.png"
-            if spec.skip_existing and thumb_png.exists():
-                _emit("thumbnails", f"Skipping thumbnail for [{code}] (already exists)")
+            if not lp["need_thumb"]:
+                _emit("thumbnails", f"Skipping thumbnail for [{code}] (unchanged)")
             elif thumb_strategy == "gemini_edit":
                 src_img = spec.thumb_ref if (spec.thumb_ref and spec.thumb_ref.exists()) else spec.thumb_base
                 if src_img is not None:
@@ -372,6 +509,8 @@ def execute_episode_pipeline(
                         target_copy_hint=meta_hint,
                         glossary=glossary_obj,
                     )
+                    prev_fp["thumb"] = cur_fp["thumb"]
+                    _save_fp(lang_dir, code, prev_fp)
             elif thumb_strategy == "template" and spec.thumb_base is not None and tmpl is not None and code in thumb_copies_by_lang:
                 _emit("thumbnails", f"Rendering 1280x720 thumbnail for [{code}]")
                 render_thumbnail(
@@ -382,6 +521,8 @@ def execute_episode_pipeline(
                     lang_cfg=langs[code],
                     out_png=thumb_png,
                 )
+                prev_fp["thumb"] = cur_fp["thumb"]
+                _save_fp(lang_dir, code, prev_fp)
     finally:
         if spec.work_dir is None:
             shutil.rmtree(work_dir, ignore_errors=True)

@@ -878,3 +878,88 @@ def test_scan_channels_includes_inputs_only_and_normalizes_trailing_dots(tmp_pat
     data = client.get("/api/channels").json()["channels"][0]
     assert data["synced_episodes"][0]["episode_folder"] == "20261126_j9cKsqyK-QY_TestTitle"
     assert any(e["episode"] == "ep_new" for e in data["local_episodes"])
+
+
+def test_smart_incremental_detects_changed_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from PIL import Image
+    import yt_autodub.pipeline as pl
+    from yt_autodub.pipeline import EpisodeJobSpec, execute_episode_pipeline
+
+    ep_dir = tmp_path / "ep"
+    (ep_dir / "inputs").mkdir(parents=True)
+    srt_p = ep_dir / "inputs" / "source.srt"
+    srt_p.write_text("1\n00:00:00,000 --> 00:00:02,000\nhi\n", encoding="utf-8")
+    vid_p = ep_dir / "inputs" / "master_video.mp4"
+    vid_p.write_bytes(b"mp4-v1")
+    thumb_p = ep_dir / "inputs" / "thumb_ref.jpg"
+    Image.new("RGB", (640, 360), (10, 20, 30)).save(thumb_p, format="JPEG")
+
+    counts = {"srt": 0, "dub": 0, "align": 0, "mix": 0, "thumb": 0}
+    monkeypatch.setattr(pl, "probe_duration", lambda p: 2.0)
+    monkeypatch.setattr(pl, "load_llm_api_key", lambda *a, **kw: "fake-gemini-key")
+
+    def _fake_srt(**kw):
+        counts["srt"] += 1
+        p = kw["out_dir"] / f"segments_{kw['target_lang_code']}.json"
+        p.write_text("[]", encoding="utf-8")
+        return kw["out_dir"] / "t.srt", p
+
+    def _fake_dub(segments_by_lang, **kw):
+        counts["dub"] += len(segments_by_lang)
+        res = {}
+        for c in segments_by_lang:
+            w = ep_dir / c / f"dub_aligned_{c}.wav"
+            m = ep_dir / c / f"dub_manifest_{c}.json"
+            w.write_bytes(b"wav")
+            m.write_text("[]", encoding="utf-8")
+            res[c] = (w, m)
+        return res
+
+    def _fake_align(**kw):
+        counts["align"] += 1
+        (kw["out_dir"] / f"final_{kw['lang_code']}.srt").write_text("srt", encoding="utf-8")
+        (kw["out_dir"] / f"final_{kw['lang_code']}.vtt").write_text("vtt", encoding="utf-8")
+
+    def _fake_mix(**kw):
+        counts["mix"] += 1
+        kw["out_wav"].write_bytes(b"mix")
+        return kw["out_wav"]
+
+    def _fake_thumb(**kw):
+        counts["thumb"] += 1
+        Image.new("RGB", (1280, 720), (0, 128, 255)).save(kw["out_png"], format="PNG")
+        return kw["out_png"]
+
+    monkeypatch.setattr(pl, "translate_srt_file", _fake_srt)
+    monkeypatch.setattr(pl, "dub_multi_language", _fake_dub)
+    monkeypatch.setattr(pl, "regenerate_subtitles", _fake_align)
+    monkeypatch.setattr(pl, "mix_audio_tracks", _fake_mix)
+    monkeypatch.setattr(pl, "mux_video_audio", lambda **kw: kw["out_mp4"].write_bytes(b"final-mp4"))
+    monkeypatch.setattr(pl, "edit_thumbnail_gemini", _fake_thumb)
+    monkeypatch.setattr(pl, "build_review_board", lambda *a, **kw: ep_dir / "review_board.html")
+
+    s = load_settings("config/settings.yaml")
+    s.paths.cache_root = str(tmp_path / "cache")
+    langs = load_languages("config/languages.yaml").languages
+
+    # 1st run: builds everything
+    spec = EpisodeJobSpec(episode_dir=ep_dir, source_srt=srt_p, master_video=vid_p, thumb_ref=thumb_p, targets=["en"], skip_existing=True)
+    execute_episode_pipeline(spec, s, langs)
+    assert counts == {"srt": 1, "dub": 1, "align": 1, "mix": 1, "thumb": 1}
+    assert (ep_dir / "en" / "build_fingerprints_en.json").exists()
+
+    # 2nd run: identical inputs -> skips everything
+    execute_episode_pipeline(spec, s, langs)
+    assert counts == {"srt": 1, "dub": 1, "align": 1, "mix": 1, "thumb": 1}
+
+    # 3rd run: add stem_me.wav -> ONLY mix re-runs
+    me_p = ep_dir / "inputs" / "stem_me.wav"
+    me_p.write_bytes(b"me-wav")
+    spec_me = spec.model_copy(update={"me_wav": me_p})
+    execute_episode_pipeline(spec_me, s, langs)
+    assert counts == {"srt": 1, "dub": 1, "align": 1, "mix": 2, "thumb": 1}
+
+    # 4th run: update thumb_ref.jpg -> ONLY thumb re-runs
+    Image.new("RGB", (640, 360), (200, 50, 10)).save(thumb_p, format="JPEG")
+    execute_episode_pipeline(spec_me, s, langs)
+    assert counts == {"srt": 1, "dub": 1, "align": 1, "mix": 2, "thumb": 2}

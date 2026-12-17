@@ -10,6 +10,14 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from yt_autodub.resolve_agent import (
+    _export_timeline_srt,
+    _format_srt_timestamp,
+    _render_and_wait,
+    _select_audio_wav_format,
+    _select_video_format,
+)
+
 _VO_NAME_RE = re.compile(r"(?:^|\b)(?:VO|VOICE|DIALOG|人声|干声|旁白|配音)", re.IGNORECASE)
 _RESOLVE_MODULES = r"C:\ProgramData\Blackmagic Design\DaVinci Resolve\Support\Developer\Scripting\Modules"
 _RESOLVE_LIB = r"C:\Program Files\Blackmagic Design\DaVinci Resolve\fusionscript.dll"
@@ -231,188 +239,6 @@ def inspect_current_timeline(resolve: Any = None, project: Any = None) -> dict[s
         "chapters": chapters,
         "audio_tracks": audio_tracks,
     }
-
-
-def _select_video_format(project: Any, video_codec: str = "h265") -> str:
-    project.SetRenderSettings({"ExportVideo": True, "ExportAudio": False})
-    want_h265 = video_codec.lower().strip() in ("h265", "hevc", "265")
-    vals: list[str] = []
-    if hasattr(project, "GetRenderCodecs"):
-        try:
-            codecs = project.GetRenderCodecs("mp4") or {}
-            vals = [str(v) for v in codecs.values()]
-        except Exception:
-            vals = []
-
-    def _pick(targets: tuple[str, ...], default_name: str) -> str:
-        for exact in targets:
-            if exact in vals:
-                return exact
-        for v in vals:
-            low = v.lower()
-            if any(t.lower() in low for t in targets):
-                return v
-        return default_name
-
-    if want_h265:
-        c265 = _pick(("H265", "hevc", "265"), "H265")
-        ok = project.SetCurrentRenderFormatAndCodec("mp4", c265)
-        if ok is not False:
-            return c265
-
-    c264 = _pick(("H264", "264"), "H264")
-    project.SetCurrentRenderFormatAndCodec("mp4", c264)
-    return c264
-
-
-def _select_audio_wav_format(project: Any) -> str:
-    if hasattr(project, "GetRenderPresetList") and hasattr(project, "LoadRenderPreset"):
-        try:
-            presets = project.GetRenderPresetList() or []
-            for p in presets:
-                low = str(p).lower()
-                if "audio only" in low or "仅音频" in str(p) or "僅音訊" in str(p):
-                    project.LoadRenderPreset(p)
-                    break
-        except Exception:
-            pass
-
-    project.SetRenderSettings({"ExportVideo": False, "ExportAudio": True})
-
-    wav_ext = "wav"
-    if hasattr(project, "GetRenderFormats"):
-        try:
-            formats = project.GetRenderFormats() or {}
-            vals = [str(v) for v in formats.values()]
-            if "wav" in vals:
-                wav_ext = "wav"
-            else:
-                for k, v in formats.items():
-                    if "wave" in str(k).lower() or "wav" in str(v).lower():
-                        wav_ext = str(v)
-                        break
-        except Exception:
-            pass
-
-    wav_codec = "LinearPCM"
-    if hasattr(project, "GetRenderCodecs"):
-        try:
-            codecs = project.GetRenderCodecs(wav_ext) or {}
-            vals = [str(v) for v in codecs.values()]
-            if "LinearPCM" in vals:
-                wav_codec = "LinearPCM"
-            else:
-                for v in vals:
-                    if "pcm" in v.lower():
-                        wav_codec = v
-                        break
-                else:
-                    if vals:
-                        wav_codec = vals[0]
-        except Exception:
-            pass
-
-    ok = project.SetCurrentRenderFormatAndCodec(wav_ext, wav_codec)
-    if not ok:
-        project.SetCurrentRenderFormatAndCodec("wav", "LinearPCM")
-    return wav_codec
-
-
-def _render_and_wait(project: Any, settings_dict: dict[str, Any]) -> None:
-    full_settings = {
-        "SelectAllFrames": True,
-        "ReplaceExistingFilesInPlace": True,
-        **settings_dict,
-    }
-    project.SetRenderSettings(full_settings)
-    job_id = project.AddRenderJob()
-    if not job_id:
-        raise RuntimeError(f"DaVinci Resolve AddRenderJob failed for {settings_dict.get('CustomName')}")
-    started = project.StartRendering([job_id])
-    if started is False:
-        raise RuntimeError(f"DaVinci Resolve StartRendering refused job {job_id} ({settings_dict.get('CustomName')})")
-
-    if not hasattr(project, "GetRenderJobStatus"):
-        while project.IsRenderingInProgress():
-            time.sleep(0.4)
-        return
-
-    name = str(settings_dict.get("CustomName") or job_id)
-    start_ts = time.monotonic()
-    retried_start = False
-    fail_states = {"Failed", "Cancelled", "Background Render Cancelled", "Remote Render Cancelled"}
-    while True:
-        st = project.GetRenderJobStatus(job_id) or {}
-        job_status = str(st.get("JobStatus") or "")
-        if job_status == "Complete":
-            return
-        if job_status in fail_states:
-            err = st.get("Error") or job_status
-            raise RuntimeError(f"达芬奇渲染 {name} 失败 ({job_status}): {err}")
-        elapsed = time.monotonic() - start_ts
-        if job_status in ("", "Ready") and not project.IsRenderingInProgress():
-            if not retried_start and elapsed > 20.0:
-                retried_start = True
-                project.StartRendering([job_id])
-            elif elapsed > 40.0:
-                raise RuntimeError(f"达芬奇渲染队列 {name} 停留在 {job_status or 'Ready'} 状态未启动: {st}")
-        time.sleep(0.5)
-
-
-def _format_srt_timestamp(sec: float) -> str:
-    ms_total = max(0, int(round(max(0.0, float(sec)) * 1000.0)))
-    hrs, rem = divmod(ms_total, 3_600_000)
-    mins, rem = divmod(rem, 60_000)
-    secs, ms = divmod(rem, 1000)
-    return f"{hrs:02d}:{mins:02d}:{secs:02d},{ms:03d}"
-
-
-def _export_timeline_srt(tl: Any, resolve: Any, start_frame: int, fps: float, out_srt: Path) -> int:
-    if hasattr(tl, "GetItemListInTrack") and fps > 0:
-        sub_count = int(tl.GetTrackCount("subtitle") or 0)
-        enabled_tracks: list[int] = []
-        other_tracks: list[int] = []
-        for idx in range(1, sub_count + 1):
-            is_on = True
-            if hasattr(tl, "GetIsTrackEnabled"):
-                try:
-                    is_on = bool(tl.GetIsTrackEnabled("subtitle", idx))
-                except Exception:
-                    is_on = True
-            (enabled_tracks if is_on else other_tracks).append(idx)
-
-        for idx in [*enabled_tracks, *other_tracks]:
-            items = tl.GetItemListInTrack("subtitle", idx) or []
-            cues: list[tuple[float, float, str]] = []
-            for item in items:
-                text = str(item.GetName() or "").strip() if hasattr(item, "GetName") else ""
-                if not text:
-                    continue
-                s_frame = float(item.GetStart()) if hasattr(item, "GetStart") else float(start_frame)
-                e_frame = float(item.GetEnd()) if hasattr(item, "GetEnd") else s_frame + fps
-                s_sec = max(0.0, (s_frame - float(start_frame)) / float(fps))
-                e_sec = max(s_sec + 0.05, (e_frame - float(start_frame)) / float(fps))
-                cues.append((s_sec, e_sec, text))
-            if cues:
-                cues.sort(key=lambda c: (c[0], c[1]))
-                blocks = [
-                    f"{n}\n{_format_srt_timestamp(s)} --> {_format_srt_timestamp(e)}\n{txt}\n"
-                    for n, (s, e, txt) in enumerate(cues, start=1)
-                ]
-                out_srt.parent.mkdir(parents=True, exist_ok=True)
-                out_srt.write_text("\n".join(blocks), encoding="utf-8")
-                return len(cues)
-
-    if hasattr(resolve, "EXPORT_SRT"):
-        try:
-            exp_type = getattr(resolve, "EXPORT_SRT")
-            if exp_type is not None:
-                ok = tl.Export(str(out_srt), exp_type, getattr(resolve, "EXPORT_NONE", 0))
-                if ok and out_srt.exists() and out_srt.stat().st_size > 0:
-                    return 1
-        except Exception:
-            pass
-    return 0
 
 
 def export_current_timeline_to_episode(
