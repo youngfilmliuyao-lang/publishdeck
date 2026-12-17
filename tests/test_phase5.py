@@ -687,3 +687,53 @@ def test_resolve_agent_hub_and_remote_routing(tmp_path: Path) -> None:
     assert data["running"] is True
     assert data["project_name"] == "RemoteProj"
     assert "MacStudio" in data["host_label"]
+
+
+def test_resolve_agent_unc_and_wav_status_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import yt_autodub.resolve_agent as ra
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(ra.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(ra.os.path, "ismount", lambda p: False)
+
+    res = ra._resolve_direct_dir(r"\\DXP4800-ABCINE\Publish\ch\ep\inputs")
+    assert res is None
+    # Must NEVER create literal backslash directories on POSIX
+    assert list(tmp_path.iterdir()) == []
+
+    class _StatusMockProject:
+        def __init__(self) -> None:
+            self.export_video = True
+            self.events: list[tuple[str, Any]] = []
+            self._polls = 0
+
+        def GetRenderPresetList(self): return ["H.264 Master", "Audio Only"]
+        def LoadRenderPreset(self, name): self.events.append(("preset", name))
+        def SetRenderSettings(self, d):
+            if "ExportVideo" in d:
+                self.export_video = bool(d["ExportVideo"])
+            self.events.append(("settings", dict(d)))
+            return True
+        def GetRenderFormats(self): return {"Wave": "wav"} if not self.export_video else {"MP4": "mp4"}
+        def GetRenderCodecs(self, ext): return {"Linear PCM": "LinearPCM"} if ext == "wav" else {"H.264": "H264"}
+        def SetCurrentRenderFormatAndCodec(self, fmt, codec):
+            assert self.export_video is False, "ExportVideo must be False before selecting WAV format!"
+            self.events.append(("format", fmt, codec))
+            return True
+        def AddRenderJob(self): return "job-wav-1"
+        def StartRendering(self, ids): return True
+        def IsRenderingInProgress(self): return self._polls < 2
+        def GetRenderJobStatus(self, job_id):
+            self._polls += 1
+            if self._polls == 1:
+                return {"JobStatus": "Ready", "CompletionPercentage": 0}
+            if self._polls == 2:
+                return {"JobStatus": "Rendering", "CompletionPercentage": 55}
+            return {"JobStatus": "Complete", "CompletionPercentage": 100}
+
+    mp = _StatusMockProject()
+    codec = ra._select_audio_wav_format(mp)
+    assert codec == "LinearPCM"
+    assert ("format", "wav", "LinearPCM") in mp.events
+    ra._render_and_wait(mp, {"CustomName": "stem_vo", "ExportVideo": False, "ExportAudio": True})
+    assert mp._polls == 3

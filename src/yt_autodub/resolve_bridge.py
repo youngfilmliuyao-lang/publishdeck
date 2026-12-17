@@ -233,14 +233,117 @@ def inspect_current_timeline(resolve: Any = None, project: Any = None) -> dict[s
     }
 
 
+def _select_video_format(project: Any) -> None:
+    project.SetRenderSettings({"ExportVideo": True, "ExportAudio": False})
+    codec = "H264"
+    if hasattr(project, "GetRenderCodecs"):
+        try:
+            codecs = project.GetRenderCodecs("mp4") or {}
+            vals = list(codecs.values())
+            if "H264" in vals:
+                codec = "H264"
+            else:
+                for v in vals:
+                    if "h264" in str(v).lower() or "264" in str(v).lower():
+                        codec = str(v)
+                        break
+        except Exception:
+            pass
+    project.SetCurrentRenderFormatAndCodec("mp4", codec)
+
+
+def _select_audio_wav_format(project: Any) -> str:
+    if hasattr(project, "GetRenderPresetList") and hasattr(project, "LoadRenderPreset"):
+        try:
+            presets = project.GetRenderPresetList() or []
+            for p in presets:
+                low = str(p).lower()
+                if "audio only" in low or "仅音频" in str(p) or "僅音訊" in str(p):
+                    project.LoadRenderPreset(p)
+                    break
+        except Exception:
+            pass
+
+    project.SetRenderSettings({"ExportVideo": False, "ExportAudio": True})
+
+    wav_ext = "wav"
+    if hasattr(project, "GetRenderFormats"):
+        try:
+            formats = project.GetRenderFormats() or {}
+            vals = [str(v) for v in formats.values()]
+            if "wav" in vals:
+                wav_ext = "wav"
+            else:
+                for k, v in formats.items():
+                    if "wave" in str(k).lower() or "wav" in str(v).lower():
+                        wav_ext = str(v)
+                        break
+        except Exception:
+            pass
+
+    wav_codec = "LinearPCM"
+    if hasattr(project, "GetRenderCodecs"):
+        try:
+            codecs = project.GetRenderCodecs(wav_ext) or {}
+            vals = [str(v) for v in codecs.values()]
+            if "LinearPCM" in vals:
+                wav_codec = "LinearPCM"
+            else:
+                for v in vals:
+                    if "pcm" in v.lower():
+                        wav_codec = v
+                        break
+                else:
+                    if vals:
+                        wav_codec = vals[0]
+        except Exception:
+            pass
+
+    ok = project.SetCurrentRenderFormatAndCodec(wav_ext, wav_codec)
+    if not ok:
+        project.SetCurrentRenderFormatAndCodec("wav", "LinearPCM")
+    return wav_codec
+
+
 def _render_and_wait(project: Any, settings_dict: dict[str, Any]) -> None:
-    project.SetRenderSettings(settings_dict)
+    full_settings = {
+        "SelectAllFrames": True,
+        "ReplaceExistingFilesInPlace": True,
+        **settings_dict,
+    }
+    project.SetRenderSettings(full_settings)
     job_id = project.AddRenderJob()
     if not job_id:
         raise RuntimeError(f"DaVinci Resolve AddRenderJob failed for {settings_dict.get('CustomName')}")
-    project.StartRendering([job_id])
-    while project.IsRenderingInProgress():
-        time.sleep(0.4)
+    started = project.StartRendering([job_id])
+    if started is False:
+        raise RuntimeError(f"DaVinci Resolve StartRendering refused job {job_id} ({settings_dict.get('CustomName')})")
+
+    if not hasattr(project, "GetRenderJobStatus"):
+        while project.IsRenderingInProgress():
+            time.sleep(0.4)
+        return
+
+    name = str(settings_dict.get("CustomName") or job_id)
+    start_ts = time.monotonic()
+    retried_start = False
+    fail_states = {"Failed", "Cancelled", "Background Render Cancelled", "Remote Render Cancelled"}
+    while True:
+        st = project.GetRenderJobStatus(job_id) or {}
+        job_status = str(st.get("JobStatus") or "")
+        if job_status == "Complete":
+            return
+        if job_status in fail_states:
+            err = st.get("Error") or job_status
+            raise RuntimeError(f"达芬奇渲染 {name} 失败 ({job_status}): {err}")
+        elapsed = time.monotonic() - start_ts
+        if job_status in ("", "Ready") and not project.IsRenderingInProgress():
+            if not retried_start and elapsed > 20.0:
+                retried_start = True
+                project.StartRendering([job_id])
+            elif elapsed > 40.0:
+                raise RuntimeError(f"达芬奇渲染队列 {name} 停留在 {job_status or 'Ready'} 状态未启动: {st}")
+        time.sleep(0.5)
 
 
 def export_current_timeline_to_episode(
@@ -277,44 +380,54 @@ def export_current_timeline_to_episode(
     exported: dict[str, str] = {}
     try:
         if export_video:
-            project.SetCurrentRenderFormatAndCodec("mp4", "H264")
+            _select_video_format(project)
             _render_and_wait(project, {
                 "TargetDir": str(stage_dir),
                 "CustomName": "master_video",
                 "ExportVideo": True,
                 "ExportAudio": False,
             })
-            vid_src = next(stage_dir.glob("master_video.*"), None)
-            if vid_src:
-                shutil.copy2(vid_src, dest_dir / "master_video.mp4")
-                exported["master_video"] = str(dest_dir / "master_video.mp4")
+            vid_src = next((p for p in stage_dir.glob("master_video.*") if p.stat().st_size > 0), None)
+            if not vid_src:
+                raise RuntimeError("达芬奇未生成有效的 master_video 视频文件")
+            shutil.copy2(vid_src, dest_dir / "master_video.mp4")
+            exported["master_video"] = str(dest_dir / "master_video.mp4")
 
-        project.SetCurrentRenderFormatAndCodec("wav", "LinearPCM")
         if vo_tracks:
+            wav_codec = _select_audio_wav_format(project)
             _enable_only(vo_tracks)
             _render_and_wait(project, {
                 "TargetDir": str(stage_dir),
                 "CustomName": "stem_vo",
                 "ExportVideo": False,
                 "ExportAudio": True,
+                "AudioCodec": wav_codec,
+                "AudioBitDepth": 24,
+                "AudioSampleRate": 48000,
             })
-            vo_src = next(stage_dir.glob("stem_vo.*"), None)
-            if vo_src:
-                shutil.copy2(vo_src, dest_dir / "stem_vo.wav")
-                exported["stem_vo"] = str(dest_dir / "stem_vo.wav")
+            vo_src = next((p for p in stage_dir.glob("stem_vo.*") if p.stat().st_size > 0), None)
+            if not vo_src:
+                raise RuntimeError("达芬奇未生成有效的 stem_vo 音频文件")
+            shutil.copy2(vo_src, dest_dir / "stem_vo.wav")
+            exported["stem_vo"] = str(dest_dir / "stem_vo.wav")
 
         if me_tracks:
+            wav_codec = _select_audio_wav_format(project)
             _enable_only(me_tracks)
             _render_and_wait(project, {
                 "TargetDir": str(stage_dir),
                 "CustomName": "stem_me",
                 "ExportVideo": False,
                 "ExportAudio": True,
+                "AudioCodec": wav_codec,
+                "AudioBitDepth": 24,
+                "AudioSampleRate": 48000,
             })
-            me_src = next(stage_dir.glob("stem_me.*"), None)
-            if me_src:
-                shutil.copy2(me_src, dest_dir / "stem_me.wav")
-                exported["stem_me"] = str(dest_dir / "stem_me.wav")
+            me_src = next((p for p in stage_dir.glob("stem_me.*") if p.stat().st_size > 0), None)
+            if not me_src:
+                raise RuntimeError("达芬奇未生成有效的 stem_me 音频文件")
+            shutil.copy2(me_src, dest_dir / "stem_me.wav")
+            exported["stem_me"] = str(dest_dir / "stem_me.wav")
 
         if export_srt and info["subtitle_track_count"] > 0:
             srt_stage = stage_dir / "source.srt"

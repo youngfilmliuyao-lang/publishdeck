@@ -1026,9 +1026,17 @@ def create_app(
                         "export_video": body.export_video,
                         "export_srt": body.export_srt,
                     },
-                    timeout=600.0,
+                    timeout=1800.0,
                 )
-                return {**res, "inputs": _inputs_checklist(inputs_dir)}
+                inputs_dir.mkdir(parents=True, exist_ok=True)
+                tinfo_path = inputs_dir / "timeline_info.json"
+                if not tinfo_path.exists():
+                    tinfo_path.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+                chk = _inputs_checklist(inputs_dir)
+                exported_keys = list((res.get("exported") or {}).keys())
+                if exported_keys and not any(chk.get(k) for k in exported_keys):
+                    raise RuntimeError("远程达芬奇报告导出完成，但服务器 inputs 目录未收到文件，请检查代理终端日志。")
+                return {**res, "inputs": chk}
             res = export_current_timeline_to_episode(
                 inputs_dir=inputs_dir,
                 cache_root=settings.paths.cache_root,

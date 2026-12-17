@@ -126,28 +126,194 @@ def handle_inspect() -> dict[str, Any]:
     }
 
 
+def _select_video_format(project: Any) -> None:
+    project.SetRenderSettings({"ExportVideo": True, "ExportAudio": False})
+    codec = "H264"
+    if hasattr(project, "GetRenderCodecs"):
+        try:
+            codecs = project.GetRenderCodecs("mp4") or {}
+            vals = list(codecs.values())
+            if "H264" in vals:
+                codec = "H264"
+            else:
+                for v in vals:
+                    if "h264" in str(v).lower() or "264" in str(v).lower():
+                        codec = str(v)
+                        break
+        except Exception:
+            pass
+    project.SetCurrentRenderFormatAndCodec("mp4", codec)
+
+
+def _select_audio_wav_format(project: Any) -> str:
+    if hasattr(project, "GetRenderPresetList") and hasattr(project, "LoadRenderPreset"):
+        try:
+            presets = project.GetRenderPresetList() or []
+            for p in presets:
+                low = str(p).lower()
+                if "audio only" in low or "仅音频" in str(p) or "僅音訊" in str(p):
+                    project.LoadRenderPreset(p)
+                    break
+        except Exception:
+            pass
+
+    project.SetRenderSettings({"ExportVideo": False, "ExportAudio": True})
+
+    wav_ext = "wav"
+    if hasattr(project, "GetRenderFormats"):
+        try:
+            formats = project.GetRenderFormats() or {}
+            vals = [str(v) for v in formats.values()]
+            if "wav" in vals:
+                wav_ext = "wav"
+            else:
+                for k, v in formats.items():
+                    if "wave" in str(k).lower() or "wav" in str(v).lower():
+                        wav_ext = str(v)
+                        break
+        except Exception:
+            pass
+
+    wav_codec = "LinearPCM"
+    if hasattr(project, "GetRenderCodecs"):
+        try:
+            codecs = project.GetRenderCodecs(wav_ext) or {}
+            vals = [str(v) for v in codecs.values()]
+            if "LinearPCM" in vals:
+                wav_codec = "LinearPCM"
+            else:
+                for v in vals:
+                    if "pcm" in v.lower():
+                        wav_codec = v
+                        break
+                else:
+                    if vals:
+                        wav_codec = vals[0]
+        except Exception:
+            pass
+
+    ok = project.SetCurrentRenderFormatAndCodec(wav_ext, wav_codec)
+    if not ok:
+        project.SetCurrentRenderFormatAndCodec("wav", "LinearPCM")
+    return wav_codec
+
+
 def _render_and_wait(project: Any, settings_dict: dict[str, Any]) -> None:
-    project.SetRenderSettings(settings_dict)
+    full_settings = {
+        "SelectAllFrames": True,
+        "ReplaceExistingFilesInPlace": True,
+        **settings_dict,
+    }
+    project.SetRenderSettings(full_settings)
     job_id = project.AddRenderJob()
     if not job_id:
         raise RuntimeError(f"DaVinci Resolve AddRenderJob failed for {settings_dict.get('CustomName')}")
-    project.StartRendering([job_id])
-    while project.IsRenderingInProgress():
-        time.sleep(0.4)
+    started = project.StartRendering([job_id])
+    if started is False:
+        raise RuntimeError(f"DaVinci Resolve StartRendering refused job {job_id} ({settings_dict.get('CustomName')})")
+
+    if not hasattr(project, "GetRenderJobStatus"):
+        while project.IsRenderingInProgress():
+            time.sleep(0.4)
+        return
+
+    name = str(settings_dict.get("CustomName") or job_id)
+    start_ts = time.monotonic()
+    retried_start = False
+    last_log = ""
+    fail_states = {"Failed", "Cancelled", "Background Render Cancelled", "Remote Render Cancelled"}
+    while True:
+        st = project.GetRenderJobStatus(job_id) or {}
+        job_status = str(st.get("JobStatus") or "")
+        pct = int(st.get("CompletionPercentage") or 0)
+        tag = f"{job_status}:{pct // 10}"
+        if tag != last_log:
+            print(f"[PublishDeck Resolve Agent] 渲染 {name}: {pct}% ({job_status or 'Waiting'})")
+            last_log = tag
+        if job_status == "Complete":
+            return
+        if job_status in fail_states:
+            err = st.get("Error") or job_status
+            raise RuntimeError(f"达芬奇渲染 {name} 失败 ({job_status}): {err}")
+        elapsed = time.monotonic() - start_ts
+        if job_status in ("", "Ready") and not project.IsRenderingInProgress():
+            if not retried_start and elapsed > 20.0:
+                retried_start = True
+                project.StartRendering([job_id])
+            elif elapsed > 40.0:
+                raise RuntimeError(f"达芬奇渲染队列 {name} 停留在 {job_status or 'Ready'} 状态未启动: {st}")
+        time.sleep(0.5)
 
 
-def _can_write_dir(path_str: str) -> bool:
+def _unc_to_local_posix(path_str: str) -> Path | None:
+    """Translate \\\\host\\share\\subpath to /Volumes/share/subpath on macOS only if actually mounted."""
+    s = path_str.replace("\\", "/")
+    if not s.startswith("//"):
+        return None
+    parts = [p for p in s.lstrip("/").split("/") if p]
+    if len(parts) < 2:
+        return None
+    share, rest = parts[1], parts[2:]
+    mount = Path("/Volumes") / share
+    if os.path.ismount(str(mount)):
+        return mount.joinpath(*rest) if rest else mount
+    return None
+
+
+def _resolve_direct_dir(path_str: str) -> Path | None:
     if not path_str:
-        return False
-    try:
+        return None
+    sys_name = platform.system()
+    if sys_name != "Windows":
+        if path_str.startswith("\\\\") or path_str.startswith("//"):
+            candidate = _unc_to_local_posix(path_str)
+            if candidate is None:
+                return None
+        elif re.match(r"^[A-Za-z]:[/\\]", path_str):
+            return None
+        else:
+            p = Path(path_str)
+            if not p.is_absolute():
+                return None
+            candidate = p
+    else:
         p = Path(path_str)
-        p.mkdir(parents=True, exist_ok=True)
-        probe = p / f".pd_probe_{uuid.uuid4().hex[:6]}"
+        if not p.is_absolute():
+            return None
+        candidate = p
+
+    try:
+        candidate.mkdir(parents=True, exist_ok=True)
+        probe = candidate / f".pd_probe_{uuid.uuid4().hex[:6]}"
         probe.write_text("ok", encoding="utf-8")
         probe.unlink(missing_ok=True)
-        return True
+        return candidate
     except Exception:
-        return False
+        return None
+
+
+def _resolve_direct_file(path_str: str) -> Path | None:
+    if not path_str:
+        return None
+    sys_name = platform.system()
+    if sys_name != "Windows":
+        if path_str.startswith("\\\\") or path_str.startswith("//"):
+            candidate = _unc_to_local_posix(path_str)
+            if candidate is None:
+                return None
+        elif re.match(r"^[A-Za-z]:[/\\]", path_str):
+            return None
+        else:
+            p = Path(path_str)
+            if not p.is_absolute():
+                return None
+            candidate = p
+    else:
+        p = Path(path_str)
+        if not p.is_absolute():
+            return None
+        candidate = p
+    return candidate if candidate.is_file() else None
 
 
 def _stream_upload_inputs(
@@ -238,7 +404,8 @@ def handle_export(server_url: str, payload: dict[str, Any]) -> dict[str, Any]:
     staged_files: dict[str, Path] = {}
     try:
         if export_video:
-            project.SetCurrentRenderFormatAndCodec("mp4", "H264")
+            print("[PublishDeck Resolve Agent] [1/4] 渲染无声母版视频 (master_video.mp4)...")
+            _select_video_format(project)
             _render_and_wait(
                 project,
                 {
@@ -249,11 +416,13 @@ def handle_export(server_url: str, payload: dict[str, Any]) -> dict[str, Any]:
                 },
             )
             vid_src = next(stage_dir.glob("master_video.*"), None)
-            if vid_src:
-                staged_files["master_video"] = vid_src
+            if not vid_src or vid_src.stat().st_size == 0:
+                raise RuntimeError("达芬奇未生成有效的 master_video 视频文件")
+            staged_files["master_video"] = vid_src
 
-        project.SetCurrentRenderFormatAndCodec("wav", "LinearPCM")
         if vo_tracks:
+            print(f"[PublishDeck Resolve Agent] [2/4] 渲染人声干声 VO ({vo_tracks}) -> stem_vo.wav...")
+            wav_codec = _select_audio_wav_format(project)
             _enable_only(vo_tracks)
             _render_and_wait(
                 project,
@@ -262,13 +431,19 @@ def handle_export(server_url: str, payload: dict[str, Any]) -> dict[str, Any]:
                     "CustomName": "stem_vo",
                     "ExportVideo": False,
                     "ExportAudio": True,
+                    "AudioCodec": wav_codec,
+                    "AudioBitDepth": 24,
+                    "AudioSampleRate": 48000,
                 },
             )
-            vo_src = next(stage_dir.glob("stem_vo.*"), None)
-            if vo_src:
-                staged_files["stem_vo"] = vo_src
+            vo_src = next((p for p in stage_dir.glob("stem_vo.*") if p.stat().st_size > 0), None)
+            if not vo_src:
+                raise RuntimeError("达芬奇未生成有效的 stem_vo 音频文件")
+            staged_files["stem_vo"] = vo_src
 
         if me_tracks:
+            print(f"[PublishDeck Resolve Agent] [3/4] 渲染音乐+音效 M&E ({me_tracks}) -> stem_me.wav...")
+            wav_codec = _select_audio_wav_format(project)
             _enable_only(me_tracks)
             _render_and_wait(
                 project,
@@ -277,20 +452,28 @@ def handle_export(server_url: str, payload: dict[str, Any]) -> dict[str, Any]:
                     "CustomName": "stem_me",
                     "ExportVideo": False,
                     "ExportAudio": True,
+                    "AudioCodec": wav_codec,
+                    "AudioBitDepth": 24,
+                    "AudioSampleRate": 48000,
                 },
             )
-            me_src = next(stage_dir.glob("stem_me.*"), None)
-            if me_src:
-                staged_files["stem_me"] = me_src
+            me_src = next((p for p in stage_dir.glob("stem_me.*") if p.stat().st_size > 0), None)
+            if not me_src:
+                raise RuntimeError("达芬奇未生成有效的 stem_me 音频文件")
+            staged_files["stem_me"] = me_src
 
         if export_srt and info["subtitle_track_count"] > 0:
             srt_stage = stage_dir / "source.srt"
             if tl.Export(str(srt_stage), resolve.EXPORT_SRT, resolve.EXPORT_NONE) and srt_stage.exists():
                 staged_files["source_srt"] = srt_stage
 
+        if not staged_files:
+            raise RuntimeError("未产生任何可导出的素材文件")
+
+        print(f"[PublishDeck Resolve Agent] [4/4] 同步 {len(staged_files)} 个文件到服务器 inputs...")
         exported: dict[str, str] = {}
-        if _can_write_dir(inputs_dir_str):
-            dest_dir = Path(inputs_dir_str)
+        dest_dir = _resolve_direct_dir(inputs_dir_str)
+        if dest_dir is not None:
             name_map = {
                 "master_video": "master_video.mp4",
                 "stem_vo": "stem_vo.wav",
@@ -308,6 +491,7 @@ def handle_export(server_url: str, payload: dict[str, Any]) -> dict[str, Any]:
             for key in staged_files:
                 exported[key] = f"uploaded://{channel_folder}/{episode_folder}/{key}"
             meta_out = {**info, "vo_tracks": vo_tracks, "me_tracks": me_tracks, "exported": exported}
+        print("[PublishDeck Resolve Agent] 导出与同步完成！")
         return meta_out
     finally:
         for i, enabled in orig_states.items():
@@ -332,14 +516,14 @@ def handle_import(server_url: str, payload: dict[str, Any]) -> dict[str, Any]:
     lang_code = str(payload["lang_code"])
     channel_folder = str(payload.get("channel_folder", "channel"))
     episode_folder = str(payload.get("episode_folder", "episode"))
-    audio_path = Path(str(payload.get("audio_path", "")))
-    srt_path = Path(str(payload.get("srt_path", "")))
+    audio_path = _resolve_direct_file(str(payload.get("audio_path", "")))
+    srt_path = _resolve_direct_file(str(payload.get("srt_path", "")))
 
     cache_dir = Path.home() / "PublishDeckResolveCache" / channel_folder / episode_folder / lang_code
-    if not audio_path.is_file():
+    if audio_path is None:
         audio_url = server_url.rstrip("/") + str(payload["audio_url"])
         audio_path = _download_file(audio_url, cache_dir / Path(str(payload["audio_url"]).split("?")[0]).name)
-    if not srt_path.is_file():
+    if srt_path is None:
         srt_url = server_url.rstrip("/") + str(payload["srt_url"])
         srt_path = _download_file(srt_url, cache_dir / Path(str(payload["srt_url"]).split("?")[0]).name)
 
