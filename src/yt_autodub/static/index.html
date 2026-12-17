@@ -225,6 +225,7 @@
               <option value="server">服务器本机 (PublishDeck 主机)</option>
             </select>
             <button class="btn secondary" onclick="inspectResolve()">读取当前达芬奇时间线</button>
+            <button class="btn secondary" id="btn-resolve-export-srt" onclick="exportSrtOnlyFromResolve()">仅提取字幕 (.srt)</button>
           </div>
           <div id="resolve-agent-status" class="muted" style="font-size:12px;margin-bottom:6px;"></div>
           <div id="resolve-agent-box" style="display:none;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:10px;margin-bottom:8px;font-size:12px;">
@@ -249,7 +250,6 @@
               <option value="h264">视频编码: H.264</option>
             </select>
             <button class="btn ok" id="btn-resolve-export" style="display:none;" onclick="exportFromResolve()">一键导出到本期 inputs</button>
-            <button class="btn secondary" id="btn-resolve-export-srt" style="display:none;" onclick="exportSrtOnlyFromResolve()">仅提取字幕 (.srt)</button>
           </div>
         </div>
 
@@ -825,7 +825,6 @@
         if (d.needs_agent) document.getElementById('resolve-agent-box').style.display = 'block';
         trEl.innerHTML = '';
         document.getElementById('btn-resolve-export').style.display = 'none';
-        document.getElementById('btn-resolve-export-srt').style.display = 'none';
         return;
       }
       const hostTag = d.host_label ? ` <span class="badge b-ok">${d.host_label}</span>` : '';
@@ -841,7 +840,6 @@
         </div>
       `).join('');
       document.getElementById('btn-resolve-export').style.display = 'inline-block';
-      document.getElementById('btn-resolve-export-srt').style.display = 'inline-block';
     }
 
     async function exportFromResolve() {

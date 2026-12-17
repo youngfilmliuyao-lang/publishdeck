@@ -317,7 +317,10 @@ def create_app(
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
-        return HTMLResponse((_STATIC_DIR / "index.html").read_text(encoding="utf-8"))
+        return HTMLResponse(
+            (_STATIC_DIR / "index.html").read_text(encoding="utf-8"),
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/favicon.svg")
     def favicon_svg() -> FileResponse:
