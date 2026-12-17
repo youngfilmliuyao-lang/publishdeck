@@ -843,3 +843,38 @@ def test_episode_rename_and_delete_endpoints(tmp_path: Path) -> None:
     r_de = client.post("/api/episodes/delete", json={"channel_folder": "MyCh", "episode_folder": "EP01_New"})
     assert r_de.status_code == 200
     assert not (out_root / "MyCh" / "EP01_New").exists()
+
+
+def test_scan_channels_includes_inputs_only_and_normalizes_trailing_dots(tmp_path: Path) -> None:
+    from yt_autodub.youtube_sync import save_workspace_channels
+
+    out_root = tmp_path / "nas"
+    ch_dir = out_root / "TestCh_UC123456"
+    (ch_dir / "ep_new" / "inputs").mkdir(parents=True)
+    (ch_dir / "20261126_j9cKsqyK-QY_TestTitle" / "inputs").mkdir(parents=True)
+
+    channels = scan_channels(out_root)
+    eps_by_name = {e["episode"]: e for e in channels[0]["episodes"]}
+    assert "ep_new" in eps_by_name
+    assert eps_by_name["ep_new"]["status"] == "inputs_only"
+    assert eps_by_name["ep_new"]["has_inputs"] is True
+
+    save_workspace_channels(
+        out_root,
+        [{"channel_id": "UC123456", "title": "TestCh", "folder_name": "TestCh_UC123456", "enabled": True, "source": "youtube"}],
+    )
+    (ch_dir / "channel_index.json").write_text(
+        json.dumps([{"video_id": "j9cKsqyK-QY", "title": "TestTitle.", "episode_folder": "20261126_j9cKsqyK-QY_TestTitle."}]),
+        encoding="utf-8",
+    )
+
+    settings_file = tmp_path / "settings.yaml"
+    s = load_settings("config/settings.yaml")
+    s.paths.output_root = str(out_root)
+    s.paths.cache_root = str(tmp_path / "cache")
+    save_settings(s, settings_file)
+
+    client = TestClient(create_app(settings_path=settings_file, languages_path="config/languages.yaml"))
+    data = client.get("/api/channels").json()["channels"][0]
+    assert data["synced_episodes"][0]["episode_folder"] == "20261126_j9cKsqyK-QY_TestTitle"
+    assert any(e["episode"] == "ep_new" for e in data["local_episodes"])

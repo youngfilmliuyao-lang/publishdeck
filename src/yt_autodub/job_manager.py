@@ -206,7 +206,8 @@ def scan_channels(output_root: str | Path) -> list[dict[str, Any]]:
                 if d.is_dir() and d.name != "inputs" and any((d / f).exists() for f in (f"final_{d.name}.mp4", f"thumb_{d.name}.png", f"meta_yt_{d.name}.json", f"final_{d.name}.srt"))
             ]
             has_board = (ep_dir / "review_board.html").exists()
-            if not langs_found and not job_data and not has_board:
+            has_inputs = (ep_dir / "inputs").is_dir()
+            if not langs_found and not job_data and not has_board and not has_inputs:
                 continue
             episodes.append(
                 {
@@ -214,7 +215,11 @@ def scan_channels(output_root: str | Path) -> list[dict[str, Any]]:
                     "episode_dir": str(ep_dir),
                     "languages": langs_found,
                     "has_review_board": has_board,
-                    "status": job_data.get("status", "ready" if langs_found else "unknown"),
+                    "has_inputs": has_inputs,
+                    "status": job_data.get(
+                        "status",
+                        "ready" if langs_found else ("inputs_only" if has_inputs else "unknown"),
+                    ),
                     "updated_at": job_data.get("finished_at") or job_data.get("created_at"),
                 }
             )

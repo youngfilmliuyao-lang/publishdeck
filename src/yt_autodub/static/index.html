@@ -735,11 +735,32 @@
       const ch = channelsData.find(c => c.folder_name === chFolder);
       const existSel = document.getElementById('st-ep-exist');
       const prevExist = existSel.value;
+      const normFolder = s => String(s || '').trim().replace(/[. ]+$/, '');
       const items = [];
       if (ch) {
-        for (const e of (ch.synced_episodes || [])) items.push({ folder: e.episode_folder, label: `[YT] ${e.title} (${e.video_id})`, vid: e.video_id });
-        for (const e of (ch.local_episodes || [])) {
-          if (!items.some(x => x.folder === e.episode)) items.push({ folder: e.episode, label: `[本地] ${e.episode}`, vid: '' });
+        const syncedList = ch.synced_episodes || [];
+        const localList = ch.local_episodes || [];
+        const syncedFolders = new Set(syncedList.map(e => normFolder(e.episode_folder)));
+        const syncedVids = new Set(syncedList.map(e => e.video_id).filter(Boolean));
+        const localFolders = new Set(localList.map(e => normFolder(e.episode)));
+
+        for (const e of localList) {
+          const nf = normFolder(e.episode);
+          let dup = syncedFolders.has(nf);
+          if (!dup) {
+            for (const vid of syncedVids) {
+              if (nf.includes(`_${vid}_`)) { dup = true; break; }
+            }
+          }
+          if (!dup) {
+            items.push({ folder: e.episode, label: `[本地] ${e.episode}`, vid: '' });
+          }
+        }
+        for (const e of syncedList) {
+          const nf = normFolder(e.episode_folder);
+          const hasLocal = localFolders.has(nf) || (e.video_id && localList.some(l => normFolder(l.episode).includes(`_${e.video_id}_`)));
+          const prefix = hasLocal ? '[YT · 本地已有]' : '[YT]';
+          items.push({ folder: nf, label: `${prefix} ${e.title} (${e.video_id})`, vid: e.video_id });
         }
       }
       existSel.innerHTML = items.length
@@ -1262,6 +1283,13 @@
       if (btn) btn.classList.add('active');
       currentLibEp = { channel_folder: ch, episode_folder: ep };
       document.getElementById('lib-preview-head').textContent = `${ch} / ${ep} — ${epDir}`;
+      const chObj = channelsData.find(c => c.folder_name === ch);
+      const epObj = chObj && (chObj.local_episodes || []).find(e => e.episode === ep);
+      if (epObj && epObj.has_review_board === false) {
+        document.getElementById('lib-action-msg').textContent = '该期仅有源素材，尚未生成审片页（仍可直接重命名或删除）';
+        document.getElementById('review-frame').src = 'about:blank';
+        return;
+      }
       document.getElementById('lib-action-msg').textContent = '';
       document.getElementById('review-frame').src = `/review/${encodeURIComponent(ch)}/${encodeURIComponent(ep)}/review_board.html?t=${Date.now()}`;
     }

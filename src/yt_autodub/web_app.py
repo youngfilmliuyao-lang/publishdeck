@@ -688,7 +688,17 @@ def create_app(
             seen.add(folder)
             idx_file = root / folder / "channel_index.json"
             yt_eps = json.loads(idx_file.read_text(encoding="utf-8")) if idx_file.exists() else []
-            merged.append({**c, "synced_episodes": yt_eps, "local_episodes": scanned_by_folder.get(folder, [])})
+            norm_yt_eps: list[dict[str, Any]] = []
+            for e in yt_eps:
+                item = dict(e)
+                raw_ep = str(item.get("episode_folder") or "")
+                if raw_ep:
+                    try:
+                        item["episode_folder"] = sanitize_segment(raw_ep)
+                    except ValueError:
+                        item["episode_folder"] = raw_ep.strip(". ")
+                norm_yt_eps.append(item)
+            merged.append({**c, "synced_episodes": norm_yt_eps, "local_episodes": scanned_by_folder.get(folder, [])})
 
         for folder, eps in scanned_by_folder.items():
             if folder not in seen:

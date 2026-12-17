@@ -469,7 +469,7 @@ def sync_channel_episodes(
         vid = item["contentDetails"]["videoId"]
         title = str(item["snippet"]["title"])
         pub = str(item["snippet"].get("publishedAt", ""))[:10].replace("-", "")
-        ep_folder = f"{pub or 'YT'}_{vid}_{sanitize_segment(title)[:28]}"
+        ep_folder = sanitize_segment(f"{pub or 'YT'}_{vid}_{sanitize_segment(title)[:28]}")
         episodes.append({
             "video_id": vid,
             "title": title,
