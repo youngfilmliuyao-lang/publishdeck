@@ -234,14 +234,19 @@
             <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
               <a class="btn secondary" style="padding:4px 8px;font-size:12px;text-decoration:none;" href="/api/resolve/agent/download?os=windows">⬇️ Windows (.bat)</a>
               <a class="btn secondary" style="padding:4px 8px;font-size:12px;text-decoration:none;" href="/api/resolve/agent/download?os=macos">⬇️ macOS (.zip)</a>
-              <a class="btn secondary" style="padding:4px 8px;font-size:12px;text-decoration:none;" href="/api/resolve/agent/script.py">⬇️ Python (.py)</a>
+              <a class="btn secondary" style="padding:4px 8px;font-size:12px;text-decoration:none;" href="/api/resolve/agent/script.py">⬇️ 源码脚本 (.py)</a>
+            </div>
+            <div id="resolve-win-cmd-wrap" style="display:flex;gap:6px;align-items:center;margin-bottom:6px;">
+              <input type="text" id="resolve-win-cmd" readonly style="flex:1;font-family:monospace;font-size:11px;padding:4px 6px;">
+              <button type="button" class="btn secondary" style="padding:4px 8px;font-size:11px;white-space:nowrap;" onclick="copyResolveCmd('resolve-win-cmd','resolve-win-copy-msg')">📋 复制 Win 命令</button>
+              <span id="resolve-win-copy-msg" class="muted" style="font-size:11px;"></span>
             </div>
             <div id="resolve-mac-cmd-wrap" style="display:flex;gap:6px;align-items:center;margin-bottom:6px;">
               <input type="text" id="resolve-mac-cmd" readonly style="flex:1;font-family:monospace;font-size:11px;padding:4px 6px;">
-              <button type="button" class="btn secondary" style="padding:4px 8px;font-size:11px;white-space:nowrap;" onclick="copyResolveMacCmd()">📋 复制 Mac 终端命令</button>
+              <button type="button" class="btn secondary" style="padding:4px 8px;font-size:11px;white-space:nowrap;" onclick="copyResolveCmd('resolve-mac-cmd','resolve-mac-copy-msg')">📋 复制 Mac 命令</button>
               <span id="resolve-mac-copy-msg" class="muted" style="font-size:11px;"></span>
             </div>
-            <div class="muted">Mac 推荐直接复制上方命令粘贴到「终端」回车运行（免权限弹窗）；或下载 macOS (.zip) 解压后双击运行。需在达芬奇 Preferences → System → General 开启 External scripting: Local。</div>
+            <div class="muted">Windows 可复制 Win 命令粘贴到 PowerShell 运行（或下载 .bat 双击）；Mac 可复制 Mac 命令粘贴到终端运行（或下载 .zip 解压双击）。需在达芬奇 Preferences → System → General 开启 External scripting: Local。</div>
           </div>
           <div id="resolve-info" style="margin-top:10px;font-size:13px;"></div>
           <div id="resolve-tracks" style="margin-top:8px;"></div>
@@ -924,9 +929,15 @@
 
         const statusEl = document.getElementById('resolve-agent-status');
         const boxEl = document.getElementById('resolve-agent-box');
-        const cmdEl = document.getElementById('resolve-mac-cmd');
-        if (cmdEl && st.server_url) {
-          cmdEl.value = `curl -fsSL ${st.server_url}/api/resolve/agent/script.py -o /tmp/pd_agent.py && python3 /tmp/pd_agent.py --server ${st.server_url}`;
+        const winCmdEl = document.getElementById('resolve-win-cmd');
+        const macCmdEl = document.getElementById('resolve-mac-cmd');
+        if (st.server_url) {
+          if (winCmdEl) {
+            winCmdEl.value = `iwr -UseBasicParsing ${st.server_url}/api/resolve/agent/script.py -OutFile "$env:TEMP\\pd_agent.py"; if (Get-Command py -EA 0) { py -3 "$env:TEMP\\pd_agent.py" --server ${st.server_url} } else { python "$env:TEMP\\pd_agent.py" --server ${st.server_url} }`;
+          }
+          if (macCmdEl) {
+            macCmdEl.value = `curl -fsSL ${st.server_url}/api/resolve/agent/script.py -o /tmp/pd_agent.py && python3 /tmp/pd_agent.py --server ${st.server_url}`;
+          }
         }
         if (st.is_local) {
           statusEl.innerHTML = `<span style="color:var(--ok);">✓ 当前为服务器本机 (${st.client_ip})，可直接读取达芬奇</span>`;
@@ -941,9 +952,9 @@
       } catch (e) {}
     }
 
-    async function copyResolveMacCmd() {
-      const cmdEl = document.getElementById('resolve-mac-cmd');
-      const msgEl = document.getElementById('resolve-mac-copy-msg');
+    async function copyResolveCmd(inputId, msgId) {
+      const cmdEl = document.getElementById(inputId);
+      const msgEl = document.getElementById(msgId);
       if (!cmdEl || !cmdEl.value) return;
       try {
         if (navigator.clipboard && window.isSecureContext) {
