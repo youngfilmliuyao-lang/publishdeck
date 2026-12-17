@@ -762,3 +762,36 @@ def test_select_video_format_h265_and_h264_fallback() -> None:
     p_fallback = _VideoMockProject(accept_h265=False)
     assert ra._select_video_format(p_fallback, "h265") == "H264"
     assert p_fallback.calls == [("mp4", "H265"), ("mp4", "H264")]
+
+
+def test_resolve_export_timeline_srt_from_subtitle_track(tmp_path: Path) -> None:
+    import yt_autodub.resolve_agent as ra
+    import yt_autodub.resolve_bridge as rb
+
+    class _SubItem:
+        def __init__(self, start: float, end: float, text: str) -> None:
+            self._s, self._e, self._t = start, end, text
+        def GetStart(self): return self._s
+        def GetEnd(self): return self._e
+        def GetName(self): return self._t
+
+    class _SubTimeline:
+        def GetTrackCount(self, t): return 1 if t == "subtitle" else 0
+        def GetIsTrackEnabled(self, t, i): return True
+        def GetItemListInTrack(self, t, i):
+            return [_SubItem(25, 75, "第一句字幕"), _SubItem(100, 160, "第二句字幕")] if (t == "subtitle" and i == 1) else []
+
+    class _NoExportConstResolve:
+        pass
+
+    tl = _SubTimeline()
+    res_obj = _NoExportConstResolve()
+    out_a = tmp_path / "agent_source.srt"
+    out_b = tmp_path / "bridge_source.srt"
+
+    assert ra._export_timeline_srt(tl, res_obj, 0, 25.0, out_a) == 2
+    assert rb._export_timeline_srt(tl, res_obj, 0, 25.0, out_b) == 2
+    txt = out_a.read_text(encoding="utf-8")
+    assert "00:00:01,000 --> 00:00:03,000" in txt
+    assert "00:00:04,000 --> 00:00:06,400" in txt
+    assert "第一句字幕" in txt and "第二句字幕" in txt

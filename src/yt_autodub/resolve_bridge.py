@@ -359,6 +359,62 @@ def _render_and_wait(project: Any, settings_dict: dict[str, Any]) -> None:
         time.sleep(0.5)
 
 
+def _format_srt_timestamp(sec: float) -> str:
+    ms_total = max(0, int(round(max(0.0, float(sec)) * 1000.0)))
+    hrs, rem = divmod(ms_total, 3_600_000)
+    mins, rem = divmod(rem, 60_000)
+    secs, ms = divmod(rem, 1000)
+    return f"{hrs:02d}:{mins:02d}:{secs:02d},{ms:03d}"
+
+
+def _export_timeline_srt(tl: Any, resolve: Any, start_frame: int, fps: float, out_srt: Path) -> int:
+    if hasattr(tl, "GetItemListInTrack") and fps > 0:
+        sub_count = int(tl.GetTrackCount("subtitle") or 0)
+        enabled_tracks: list[int] = []
+        other_tracks: list[int] = []
+        for idx in range(1, sub_count + 1):
+            is_on = True
+            if hasattr(tl, "GetIsTrackEnabled"):
+                try:
+                    is_on = bool(tl.GetIsTrackEnabled("subtitle", idx))
+                except Exception:
+                    is_on = True
+            (enabled_tracks if is_on else other_tracks).append(idx)
+
+        for idx in [*enabled_tracks, *other_tracks]:
+            items = tl.GetItemListInTrack("subtitle", idx) or []
+            cues: list[tuple[float, float, str]] = []
+            for item in items:
+                text = str(item.GetName() or "").strip() if hasattr(item, "GetName") else ""
+                if not text:
+                    continue
+                s_frame = float(item.GetStart()) if hasattr(item, "GetStart") else float(start_frame)
+                e_frame = float(item.GetEnd()) if hasattr(item, "GetEnd") else s_frame + fps
+                s_sec = max(0.0, (s_frame - float(start_frame)) / float(fps))
+                e_sec = max(s_sec + 0.05, (e_frame - float(start_frame)) / float(fps))
+                cues.append((s_sec, e_sec, text))
+            if cues:
+                cues.sort(key=lambda c: (c[0], c[1]))
+                blocks = [
+                    f"{n}\n{_format_srt_timestamp(s)} --> {_format_srt_timestamp(e)}\n{txt}\n"
+                    for n, (s, e, txt) in enumerate(cues, start=1)
+                ]
+                out_srt.parent.mkdir(parents=True, exist_ok=True)
+                out_srt.write_text("\n".join(blocks), encoding="utf-8")
+                return len(cues)
+
+    if hasattr(resolve, "EXPORT_SRT"):
+        try:
+            exp_type = getattr(resolve, "EXPORT_SRT")
+            if exp_type is not None:
+                ok = tl.Export(str(out_srt), exp_type, getattr(resolve, "EXPORT_NONE", 0))
+                if ok and out_srt.exists() and out_srt.stat().st_size > 0:
+                    return 1
+        except Exception:
+            pass
+    return 0
+
+
 def export_current_timeline_to_episode(
     inputs_dir: str | Path,
     cache_root: str | Path,
@@ -445,16 +501,28 @@ def export_current_timeline_to_episode(
 
         if export_srt and info["subtitle_track_count"] > 0:
             srt_stage = stage_dir / "source.srt"
-            if tl.Export(str(srt_stage), resolve.EXPORT_SRT, resolve.EXPORT_NONE) and srt_stage.exists():
+            cue_count = _export_timeline_srt(tl, resolve, info["start_frame"], info["fps"], srt_stage)
+            if cue_count > 0 and srt_stage.exists():
                 shutil.copy2(srt_stage, dest_dir / "source.srt")
                 exported["source_srt"] = str(dest_dir / "source.srt")
+            elif not export_video and not vo_tracks and not me_tracks:
+                raise RuntimeError("当前达芬奇时间线的字幕轨为空，未读取到任何字幕条目。")
+        elif export_srt and not export_video and not vo_tracks and not me_tracks:
+            raise RuntimeError("当前达芬奇时间线没有字幕轨，请先将字幕拖入时间线后再提取。")
     finally:
         for i, enabled in orig_states.items():
             tl.SetTrackEnable("audio", i, enabled)
         shutil.rmtree(stage_dir, ignore_errors=True)
 
-    meta_out = {**info, "vo_tracks": vo_tracks, "me_tracks": me_tracks, "exported": exported}
-    (dest_dir / "timeline_info.json").write_text(json.dumps(meta_out, ensure_ascii=False, indent=2), encoding="utf-8")
+    tinfo_path = dest_dir / "timeline_info.json"
+    prev_exported: dict[str, str] = {}
+    if tinfo_path.exists():
+        try:
+            prev_exported = dict(json.loads(tinfo_path.read_text(encoding="utf-8")).get("exported") or {})
+        except Exception:
+            prev_exported = {}
+    meta_out = {**info, "vo_tracks": vo_tracks, "me_tracks": me_tracks, "exported": {**prev_exported, **exported}}
+    tinfo_path.write_text(json.dumps(meta_out, ensure_ascii=False, indent=2), encoding="utf-8")
     return meta_out
 
 

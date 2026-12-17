@@ -249,6 +249,7 @@
               <option value="h264">视频编码: H.264</option>
             </select>
             <button class="btn ok" id="btn-resolve-export" style="display:none;" onclick="exportFromResolve()">一键导出到本期 inputs</button>
+            <button class="btn secondary" id="btn-resolve-export-srt" style="display:none;" onclick="exportSrtOnlyFromResolve()">仅提取字幕 (.srt)</button>
           </div>
         </div>
 
@@ -824,6 +825,7 @@
         if (d.needs_agent) document.getElementById('resolve-agent-box').style.display = 'block';
         trEl.innerHTML = '';
         document.getElementById('btn-resolve-export').style.display = 'none';
+        document.getElementById('btn-resolve-export-srt').style.display = 'none';
         return;
       }
       const hostTag = d.host_label ? ` <span class="badge b-ok">${d.host_label}</span>` : '';
@@ -839,6 +841,7 @@
         </div>
       `).join('');
       document.getElementById('btn-resolve-export').style.display = 'inline-block';
+      document.getElementById('btn-resolve-export-srt').style.display = 'inline-block';
     }
 
     async function exportFromResolve() {
@@ -871,6 +874,36 @@
         infoEl.innerHTML = oldHtml;
         renderChecklist(d.inputs);
         alert('达芬奇导出完成！已写入本期 inputs 目录。');
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function exportSrtOnlyFromResolve() {
+      if (!currentEp.episode_folder) await prepareEpisode();
+      const btn = document.getElementById('btn-resolve-export-srt');
+      const infoEl = document.getElementById('resolve-info');
+      const agentId = document.getElementById('resolve-target-agent').value || 'auto';
+      btn.disabled = true;
+      const oldHtml = infoEl.innerHTML;
+      infoEl.innerHTML = '<span style="color:var(--accent);">正在从当前电脑达芬奇时间线提取字幕 (.srt)...</span>';
+      try {
+        const res = await fetch('/api/resolve/export', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({
+            ...currentEp,
+            vo_tracks: [],
+            me_tracks: [],
+            export_video: false,
+            export_srt: true,
+            agent_id: agentId,
+          })
+        });
+        if (!res.ok) { infoEl.innerHTML = oldHtml; alert('提取失败: ' + await res.text()); return; }
+        const d = await res.json();
+        infoEl.innerHTML = oldHtml;
+        renderChecklist(d.inputs);
+        alert('达芬奇字幕提取完成！已写入 inputs/source.srt。');
       } finally {
         btn.disabled = false;
       }
