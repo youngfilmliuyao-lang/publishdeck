@@ -795,3 +795,51 @@ def test_resolve_export_timeline_srt_from_subtitle_track(tmp_path: Path) -> None
     assert "00:00:01,000 --> 00:00:03,000" in txt
     assert "00:00:04,000 --> 00:00:06,400" in txt
     assert "第一句字幕" in txt and "第二句字幕" in txt
+
+
+def test_episode_rename_and_delete_endpoints(tmp_path: Path) -> None:
+    out_root = tmp_path / "nas"
+    settings_file = tmp_path / "settings.yaml"
+    s = load_settings("config/settings.yaml")
+    s.paths.output_root = str(out_root)
+    s.paths.cache_root = str(tmp_path / "cache")
+    save_settings(s, settings_file)
+
+    ep1 = out_root / "MyCh" / "EP01"
+    (ep1 / "inputs").mkdir(parents=True)
+    (ep1 / "inputs" / "source.srt").write_text("srt", encoding="utf-8")
+    (ep1 / "en").mkdir(parents=True)
+    (ep1 / "en" / "final_en.mp4").write_bytes(b"mp4")
+    (ep1 / "ja").mkdir(parents=True)
+    (ep1 / "ja" / "final_ja.mp4").write_bytes(b"mp4")
+
+    ep2 = out_root / "MyCh" / "EP02"
+    (ep2 / "inputs").mkdir(parents=True)
+
+    app = create_app(settings_path=settings_file, languages_path="config/languages.yaml")
+    client = TestClient(app)
+
+    # Duplicate rename rejected
+    r_dup = client.post("/api/episodes/rename", json={"channel_folder": "MyCh", "episode_folder": "EP01", "new_name": "EP02"})
+    assert r_dup.status_code == 400
+
+    # Rename EP01 -> EP01_New
+    r_ren = client.post("/api/episodes/rename", json={"channel_folder": "MyCh", "episode_folder": "EP01", "new_name": "EP01_New"})
+    assert r_ren.status_code == 200
+    assert r_ren.json()["new_episode"] == "EP01_New"
+    assert not ep1.exists() and (out_root / "MyCh" / "EP01_New" / "en" / "final_en.mp4").exists()
+
+    # Reject deleting inputs via lang_code
+    r_bad = client.post("/api/episodes/delete", json={"channel_folder": "MyCh", "episode_folder": "EP01_New", "lang_code": "inputs"})
+    assert r_bad.status_code == 400
+
+    # Delete single language (en)
+    r_dl = client.post("/api/episodes/delete", json={"channel_folder": "MyCh", "episode_folder": "EP01_New", "lang_code": "en"})
+    assert r_dl.status_code == 200
+    assert not (out_root / "MyCh" / "EP01_New" / "en").exists()
+    assert (out_root / "MyCh" / "EP01_New" / "ja" / "final_ja.mp4").exists()
+
+    # Delete entire episode
+    r_de = client.post("/api/episodes/delete", json={"channel_folder": "MyCh", "episode_folder": "EP01_New"})
+    assert r_de.status_code == 200
+    assert not (out_root / "MyCh" / "EP01_New").exists()

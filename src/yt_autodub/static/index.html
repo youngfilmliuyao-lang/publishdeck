@@ -206,6 +206,8 @@
         <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
           <button class="btn" onclick="prepareEpisode()">确认并打开本期工作目录</button>
           <div class="preview-path" id="st-path-preview" style="flex:1;">准备中...</div>
+          <button class="btn secondary" id="btn-st-rename-ep" style="display:none;padding:6px 10px;font-size:12px;" onclick="renameCurrentStudioEpisode()">✏️ 重命名</button>
+          <button class="btn secondary" id="btn-st-del-ep" style="display:none;padding:6px 10px;font-size:12px;color:var(--danger);" onclick="deleteCurrentStudioEpisode()">🗑️ 删除本期</button>
         </div>
         <div class="chk-wrap" id="inputs-checklist" style="margin-top:12px;"></div>
         <div style="margin-top:12px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding-top:10px;border-top:1px solid var(--line);">
@@ -225,7 +227,6 @@
               <option value="server">服务器本机 (PublishDeck 主机)</option>
             </select>
             <button class="btn secondary" onclick="inspectResolve()">读取当前达芬奇时间线</button>
-            <button class="btn secondary" id="btn-resolve-export-srt" onclick="exportSrtOnlyFromResolve()">仅提取字幕 (.srt)</button>
           </div>
           <div id="resolve-agent-status" class="muted" style="font-size:12px;margin-bottom:6px;"></div>
           <div id="resolve-agent-box" style="display:none;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:10px;margin-bottom:8px;font-size:12px;">
@@ -245,11 +246,12 @@
           <div id="resolve-info" style="margin-top:10px;font-size:13px;"></div>
           <div id="resolve-tracks" style="margin-top:8px;"></div>
           <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px;">
-            <select id="resolve-video-codec" style="width:175px;padding:5px;font-size:12px;">
+            <select id="resolve-video-codec" style="width:175px;padding:5px;font-size:12px;" onchange="saveStudioState()">
               <option value="h265" selected>视频编码: H.265 (默认)</option>
               <option value="h264">视频编码: H.264</option>
             </select>
             <button class="btn ok" id="btn-resolve-export" style="display:none;" onclick="exportFromResolve()">一键导出到本期 inputs</button>
+            <button class="btn secondary" id="btn-resolve-export-srt" style="display:none;" onclick="exportSrtOnlyFromResolve()">仅提取字幕 (.srt)</button>
           </div>
         </div>
 
@@ -292,7 +294,7 @@
         <div class="grid2">
           <div class="row">
             <label>源语言</label>
-            <select id="st-source"><option value="zh">zh (Chinese)</option><option value="en">en (English)</option><option value="ja">ja (Japanese)</option></select>
+            <select id="st-source" onchange="saveStudioState()"><option value="zh">zh (Chinese)</option><option value="en">en (English)</option><option value="ja">ja (Japanese)</option></select>
           </div>
           <div class="row">
             <label>目标语种（可多选）</label>
@@ -303,18 +305,18 @@
           <summary style="cursor:pointer;font-weight:600;">补充 YouTube 原文案与封面大字（可选）</summary>
           <div class="grid2" style="margin-top:12px;">
             <div>
-              <div class="row"><label>原标题</label><input type="text" id="meta-title"></div>
-              <div class="row"><label>原标签（逗号分隔）</label><input type="text" id="meta-tags"></div>
-              <div class="row"><label>原简介</label><textarea id="meta-desc" rows="3"></textarea></div>
+              <div class="row"><label>原标题</label><input type="text" id="meta-title" oninput="saveStudioState()"></div>
+              <div class="row"><label>原标签（逗号分隔）</label><input type="text" id="meta-tags" oninput="saveStudioState()"></div>
+              <div class="row"><label>原简介</label><textarea id="meta-desc" rows="3" oninput="saveStudioState()"></textarea></div>
             </div>
             <div>
               <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
                 <span class="muted">封面大字槽位</span>
                 <button class="btn secondary" type="button" style="padding:4px 10px;font-size:12px;" onclick="extractThumbCopy()">AI 识别线上封面大字</button>
               </div>
-              <div class="row"><label>封面角标 (badge)</label><input type="text" id="th-badge"></div>
-              <div class="row"><label>封面主标题 (headline)</label><textarea id="th-headline" rows="2"></textarea></div>
-              <div class="row"><label>封面副标题 (subtext)</label><input type="text" id="th-subtext"></div>
+              <div class="row"><label>封面角标 (badge)</label><input type="text" id="th-badge" oninput="saveStudioState()"></div>
+              <div class="row"><label>封面主标题 (headline)</label><textarea id="th-headline" rows="2" oninput="saveStudioState()"></textarea></div>
+              <div class="row"><label>封面副标题 (subtext)</label><input type="text" id="th-subtext" oninput="saveStudioState()"></div>
             </div>
           </div>
         </details>
@@ -362,6 +364,9 @@
               <button class="btn" id="btn-lib-gen-thumb" style="padding:6px 12px;font-size:12px;" onclick="generateThumbnailsFromLibrary()">🎨 生成/重做封面</button>
               <button class="btn secondary" id="btn-lib-remix" style="padding:6px 12px;font-size:12px;" onclick="remixAudioFromLibrary()">🎛️ 补合成混音</button>
               <button class="btn secondary" id="btn-lib-remeta" style="padding:6px 12px;font-size:12px;" onclick="retranslateMetaFromLibrary()">📝 重翻文案</button>
+              <button class="btn secondary" id="btn-lib-rename" style="padding:6px 10px;font-size:12px;" onclick="renameEpisodeFromLibrary()">✏️ 重命名</button>
+              <button class="btn secondary" id="btn-lib-del-lang" style="padding:6px 10px;font-size:12px;color:var(--warn);" onclick="deleteLangFromLibrary()">🗑️ 删所选语种</button>
+              <button class="btn secondary" id="btn-lib-del-ep" style="padding:6px 10px;font-size:12px;color:var(--danger);" onclick="deleteEpisodeFromLibrary()">🗑️ 删除节目</button>
               <span id="lib-action-msg" class="muted"></span>
             </div>
           </div>
@@ -581,6 +586,83 @@
       await loadVoices();
       await loadLanguageCatalog();
       await refreshChannels();
+      await restoreStudioState();
+    }
+
+    const STUDIO_STATE_KEY = 'publishdeck_studio_v1';
+
+    function escAttr(s) {
+      return String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
+    function saveStudioState(extra = {}) {
+      try {
+        let prev = {};
+        try { prev = JSON.parse(localStorage.getItem(STUDIO_STATE_KEY) || '{}'); } catch (e) {}
+        const state = {
+          ...prev,
+          channel: document.getElementById('st-channel')?.value || '',
+          mode: document.getElementById('st-mode')?.value || 'new',
+          ep_new: document.getElementById('st-ep-new')?.value || '',
+          ep_exist: document.getElementById('st-ep-exist')?.value || '',
+          source_lang: document.getElementById('st-source')?.value || 'zh',
+          video_codec: document.getElementById('resolve-video-codec')?.value || 'h265',
+          meta_title: document.getElementById('meta-title')?.value || '',
+          meta_tags: document.getElementById('meta-tags')?.value || '',
+          meta_desc: document.getElementById('meta-desc')?.value || '',
+          th_badge: document.getElementById('th-badge')?.value || '',
+          th_headline: document.getElementById('th-headline')?.value || '',
+          th_subtext: document.getElementById('th-subtext')?.value || '',
+          currentEp: currentEp && currentEp.episode_folder ? currentEp : null,
+          ...extra,
+        };
+        localStorage.setItem(STUDIO_STATE_KEY, JSON.stringify(state));
+      } catch (e) {}
+    }
+
+    async function restoreStudioState() {
+      let saved = null;
+      try { saved = JSON.parse(localStorage.getItem(STUDIO_STATE_KEY) || 'null'); } catch (e) {}
+      if (!saved || typeof saved !== 'object') return;
+
+      const chSel = document.getElementById('st-channel');
+      if (saved.channel && Array.from(chSel.options).some(o => o.value === saved.channel)) {
+        chSel.value = saved.channel;
+        onChannelChange(false);
+      }
+      const modeSel = document.getElementById('st-mode');
+      if (saved.mode && (saved.mode === 'new' || saved.mode === 'existing')) {
+        modeSel.value = saved.mode;
+        onModeChange(false);
+      }
+      if (saved.ep_new) document.getElementById('st-ep-new').value = saved.ep_new;
+      const existSel = document.getElementById('st-ep-exist');
+      if (saved.ep_exist && Array.from(existSel.options).some(o => o.value === saved.ep_exist)) {
+        existSel.value = saved.ep_exist;
+      }
+      if (saved.source_lang) document.getElementById('st-source').value = saved.source_lang;
+      if (saved.video_codec) document.getElementById('resolve-video-codec').value = saved.video_codec;
+      if (saved.meta_title) document.getElementById('meta-title').value = saved.meta_title;
+      if (saved.meta_tags) document.getElementById('meta-tags').value = saved.meta_tags;
+      if (saved.meta_desc) document.getElementById('meta-desc').value = saved.meta_desc;
+      if (saved.th_badge) document.getElementById('th-badge').value = saved.th_badge;
+      if (saved.th_headline) document.getElementById('th-headline').value = saved.th_headline;
+      if (saved.th_subtext) document.getElementById('th-subtext').value = saved.th_subtext;
+      updateEpisodePreview(false);
+
+      if (saved.opened && saved.currentEp && saved.currentEp.channel_folder && saved.currentEp.episode_folder) {
+        const chObj = channelsData.find(c => c.folder_name === saved.currentEp.channel_folder);
+        const exists = chObj && (chObj.local_episodes || []).some(e => e.episode === saved.currentEp.episode_folder);
+        if (exists) {
+          await prepareEpisode();
+        } else {
+          saveStudioState({ opened: false, currentEp: null });
+        }
+      }
     }
 
     function renderTargetCheckboxes(langStatus = null) {
@@ -636,11 +718,11 @@
         if (!eps.length) return '';
         return `
           <div style="margin-bottom:12px;">
-            <div style="font-weight:700;margin-bottom:6px;color:var(--accent);font-size:13px;"><span class="dot"></span>${c.title}</div>
+            <div style="font-weight:700;margin-bottom:6px;color:var(--accent);font-size:13px;"><span class="dot"></span>${escAttr(c.title)}</div>
             ${eps.map(e => `
-              <button class="side-button" onclick="openEpisode('${c.folder_name}','${e.episode}','${e.episode_dir.replace(/\\/g,'\\\\')}', this)">
-                <strong style="font-size:13px;">${e.episode}</strong>
-                <span class="muted">语种: ${e.languages.join(', ') || '仅素材'}</span>
+              <button class="side-button" data-ch="${escAttr(c.folder_name)}" data-ep="${escAttr(e.episode)}" data-dir="${escAttr(e.episode_dir)}" onclick="openEpisodeEl(this)">
+                <strong style="font-size:13px;">${escAttr(e.episode)}</strong>
+                <span class="muted">语种: ${escAttr(e.languages.join(', ') || '仅素材')}</span>
               </button>
             `).join('')}
           </div>
@@ -648,10 +730,11 @@
       }).join('') || `<div class="muted">${data.output_root} 下暂无节目</div>`;
     }
 
-    function onChannelChange() {
+    function onChannelChange(shouldSave = true) {
       const chFolder = document.getElementById('st-channel').value;
       const ch = channelsData.find(c => c.folder_name === chFolder);
       const existSel = document.getElementById('st-ep-exist');
+      const prevExist = existSel.value;
       const items = [];
       if (ch) {
         for (const e of (ch.synced_episodes || [])) items.push({ folder: e.episode_folder, label: `[YT] ${e.title} (${e.video_id})`, vid: e.video_id });
@@ -660,19 +743,20 @@
         }
       }
       existSel.innerHTML = items.length
-        ? items.map(i => `<option value="${i.folder}" data-vid="${i.vid}">${i.label}</option>`).join('')
+        ? items.map(i => `<option value="${escAttr(i.folder)}" data-vid="${escAttr(i.vid)}">${escAttr(i.label)}</option>`).join('')
         : '<option value="">该频道暂无已有节目</option>';
-      updateEpisodePreview();
+      if (prevExist && Array.from(existSel.options).some(o => o.value === prevExist)) existSel.value = prevExist;
+      updateEpisodePreview(shouldSave);
     }
 
-    function onModeChange() {
+    function onModeChange(shouldSave = true) {
       const m = document.getElementById('st-mode').value;
       document.getElementById('ep-new-wrap').style.display = m === 'new' ? 'block' : 'none';
       document.getElementById('ep-exist-wrap').style.display = m === 'existing' ? 'block' : 'none';
-      updateEpisodePreview();
+      updateEpisodePreview(shouldSave);
     }
 
-    function updateEpisodePreview() {
+    function updateEpisodePreview(shouldSave = true) {
       const ch = document.getElementById('st-channel').value || 'DemoChannel';
       const m = document.getElementById('st-mode').value;
       let ep = document.getElementById('st-ep-new').value.trim() || 'EP001';
@@ -685,6 +769,7 @@
       }
       document.getElementById('yt-pull-vid').value = vid;
       document.getElementById('st-path-preview').textContent = `${cfg.output_root}\\${ch}\\${ep}\\`;
+      if (shouldSave) saveStudioState();
     }
 
     function renderChecklist(inputs) {
@@ -734,9 +819,51 @@
       const d = await res.json();
       currentEp = { channel_folder: ch, episode_folder: d.episode_folder };
       document.getElementById('st-path-preview').textContent = d.episode_dir;
+      document.getElementById('btn-st-rename-ep').style.display = 'inline-block';
+      document.getElementById('btn-st-del-ep').style.display = 'inline-block';
       renderChecklist(d.inputs);
       renderTargetCheckboxes(d.lang_status);
       fillFormFromData(d);
+      saveStudioState({ opened: true, currentEp });
+    }
+
+    async function renameCurrentStudioEpisode() {
+      if (!currentEp.episode_folder) await prepareEpisode();
+      const raw = prompt('输入新的节目文件夹名称：', currentEp.episode_folder);
+      if (!raw || !raw.trim() || raw.trim() === currentEp.episode_folder) return;
+      const res = await fetch('/api/episodes/rename', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ ...currentEp, new_name: raw.trim() })
+      });
+      if (!res.ok) { alert('重命名失败: ' + await res.text()); return; }
+      const d = await res.json();
+      currentEp.episode_folder = d.new_episode;
+      if (document.getElementById('st-mode').value === 'new') {
+        document.getElementById('st-ep-new').value = d.new_episode;
+      }
+      await refreshChannels();
+      const existSel = document.getElementById('st-ep-exist');
+      if (Array.from(existSel.options).some(o => o.value === d.new_episode)) existSel.value = d.new_episode;
+      saveStudioState({ opened: true, currentEp });
+      await prepareEpisode();
+    }
+
+    async function deleteCurrentStudioEpisode() {
+      if (!currentEp.episode_folder) return;
+      if (!confirm(`确定要彻底删除整个节目文件夹吗？\n\n${currentEp.channel_folder} / ${currentEp.episode_folder}\n\n（此操作将删除该期 inputs 与全部成片，不可恢复）`)) return;
+      const res = await fetch('/api/episodes/delete', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify(currentEp)
+      });
+      if (!res.ok) { alert('删除失败: ' + await res.text()); return; }
+      currentEp = { channel_folder: '', episode_folder: '' };
+      document.getElementById('btn-st-rename-ep').style.display = 'none';
+      document.getElementById('btn-st-del-ep').style.display = 'none';
+      document.getElementById('inputs-checklist').innerHTML = '';
+      renderTargetCheckboxes();
+      saveStudioState({ opened: false, currentEp: null });
+      await refreshChannels();
+      alert('已删除本期节目目录。');
     }
 
     async function separateVocals() {
@@ -825,6 +952,7 @@
         if (d.needs_agent) document.getElementById('resolve-agent-box').style.display = 'block';
         trEl.innerHTML = '';
         document.getElementById('btn-resolve-export').style.display = 'none';
+        document.getElementById('btn-resolve-export-srt').style.display = 'none';
         return;
       }
       const hostTag = d.host_label ? ` <span class="badge b-ok">${d.host_label}</span>` : '';
@@ -840,6 +968,7 @@
         </div>
       `).join('');
       document.getElementById('btn-resolve-export').style.display = 'inline-block';
+      document.getElementById('btn-resolve-export-srt').style.display = 'inline-block';
     }
 
     async function exportFromResolve() {
@@ -1124,6 +1253,10 @@
       });
     }
 
+    function openEpisodeEl(btn) {
+      openEpisode(btn.dataset.ch, btn.dataset.ep, btn.dataset.dir, btn);
+    }
+
     function openEpisode(ch, ep, epDir, btn) {
       document.querySelectorAll('#lib-tree .side-button').forEach(b => b.classList.remove('active'));
       if (btn) btn.classList.add('active');
@@ -1131,6 +1264,61 @@
       document.getElementById('lib-preview-head').textContent = `${ch} / ${ep} — ${epDir}`;
       document.getElementById('lib-action-msg').textContent = '';
       document.getElementById('review-frame').src = `/review/${encodeURIComponent(ch)}/${encodeURIComponent(ep)}/review_board.html?t=${Date.now()}`;
+    }
+
+    async function renameEpisodeFromLibrary() {
+      if (!currentLibEp) { alert('请先在左侧选择一期节目'); return; }
+      const raw = prompt('输入新的节目文件夹名称：', currentLibEp.episode_folder);
+      if (!raw || !raw.trim() || raw.trim() === currentLibEp.episode_folder) return;
+      const oldEp = currentLibEp.episode_folder;
+      const res = await fetch('/api/episodes/rename', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ ...currentLibEp, new_name: raw.trim() })
+      });
+      if (!res.ok) { alert('重命名失败: ' + await res.text()); return; }
+      const d = await res.json();
+      currentLibEp.episode_folder = d.new_episode;
+      if (currentEp.channel_folder === currentLibEp.channel_folder && currentEp.episode_folder === oldEp) {
+        currentEp.episode_folder = d.new_episode;
+        saveStudioState({ currentEp });
+      }
+      await refreshChannels();
+      openEpisode(currentLibEp.channel_folder, d.new_episode, d.episode_dir, null);
+    }
+
+    async function deleteLangFromLibrary() {
+      if (!currentLibEp) { alert('请先在左侧选择一期节目'); return; }
+      const lang = document.getElementById('imp-lang').value;
+      if (!confirm(`确定删除 ${currentLibEp.episode_folder} 的 [${lang}] 语种输出目录吗？`)) return;
+      const res = await fetch('/api/episodes/delete', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ ...currentLibEp, lang_code: lang })
+      });
+      if (!res.ok) { alert('删除失败: ' + await res.text()); return; }
+      await refreshChannels();
+      const chObj = channelsData.find(c => c.folder_name === currentLibEp.channel_folder);
+      const epObj = chObj && (chObj.local_episodes || []).find(e => e.episode === currentLibEp.episode_folder);
+      openEpisode(currentLibEp.channel_folder, currentLibEp.episode_folder, epObj ? epObj.episode_dir : '', null);
+    }
+
+    async function deleteEpisodeFromLibrary() {
+      if (!currentLibEp) { alert('请先在左侧选择一期节目'); return; }
+      if (!confirm(`确定要彻底删除整个节目吗？\n\n${currentLibEp.channel_folder} / ${currentLibEp.episode_folder}\n\n（包含全部源素材与成片，不可恢复）`)) return;
+      const deletedEp = currentLibEp.episode_folder;
+      const deletedCh = currentLibEp.channel_folder;
+      const res = await fetch('/api/episodes/delete', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify(currentLibEp)
+      });
+      if (!res.ok) { alert('删除失败: ' + await res.text()); return; }
+      currentLibEp = null;
+      document.getElementById('lib-preview-head').textContent = '请选择左侧节目查看成片、字幕与封面';
+      document.getElementById('review-frame').src = 'about:blank';
+      if (currentEp.channel_folder === deletedCh && currentEp.episode_folder === deletedEp) {
+        currentEp = { channel_folder: '', episode_folder: '' };
+        saveStudioState({ opened: false, currentEp: null });
+      }
+      await refreshChannels();
     }
 
     async function generateThumbnailsFromLibrary() {

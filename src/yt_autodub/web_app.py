@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import shutil
 import tempfile
 import zipfile
 from pathlib import Path
@@ -19,6 +20,7 @@ from yt_autodub.config import (
     load_settings,
     resolve_episode_dir,
     resolve_runtime_paths,
+    sanitize_segment,
     save_languages,
     save_llm_api_key,
     save_settings,
@@ -38,7 +40,7 @@ from yt_autodub.resolve_bridge import (
     import_localized_to_resolve,
     inspect_current_timeline,
 )
-from yt_autodub.review_board import get_lan_ipv4_addresses
+from yt_autodub.review_board import build_review_board, get_lan_ipv4_addresses
 from yt_autodub.thumbnail_localizer import extract_thumbnail_text, load_thumbnail_template, render_thumbnail
 from yt_autodub.tts_catalog import (
     TTS_LANGUAGE_CATALOG,
@@ -115,6 +117,18 @@ class PrepareEpisodeRequest(BaseModel):
     episode_name: str
     video_id: str | None = None
     title: str | None = None
+
+
+class RenameEpisodeRequest(BaseModel):
+    channel_folder: str
+    episode_folder: str
+    new_name: str
+
+
+class DeleteEpisodeRequest(BaseModel):
+    channel_folder: str
+    episode_folder: str
+    lang_code: str | None = None
 
 
 class PullYouTubeEpisodeRequest(BaseModel):
@@ -769,6 +783,66 @@ def create_app(
             "lang_status": inspect_episode_language_status(ep_dir),
             **_read_episode_form_data(ep_dir / "inputs"),
         }
+
+    def _ensure_no_active_job(channel_folder: str, episode_folder: str) -> None:
+        ch_clean = sanitize_segment(channel_folder)
+        ep_clean = sanitize_segment(episode_folder)
+        for j in jm.list_jobs():
+            if j.status in ("queued", "running") and j.channel == ch_clean and j.episode == ep_clean:
+                raise HTTPException(status_code=409, detail="该节目有正在运行或排队中的任务，请等待完成后再操作。")
+
+    @app.post("/api/episodes/rename")
+    def api_rename_episode(body: RenameEpisodeRequest) -> dict[str, Any]:
+        settings = load_settings(s_path)
+        new_raw = body.new_name.strip()
+        if not new_raw:
+            raise HTTPException(status_code=400, detail="新节目名称不能为空")
+        old_dir = resolve_episode_dir(settings.paths.output_root, body.channel_folder, body.episode_folder)
+        if not old_dir.is_dir():
+            raise HTTPException(status_code=404, detail=f"未找到原节目目录: {old_dir}")
+        new_dir = resolve_episode_dir(settings.paths.output_root, body.channel_folder, new_raw)
+        if new_dir == old_dir:
+            raise HTTPException(status_code=400, detail="新节目名称与原名称相同")
+        if new_dir.exists():
+            raise HTTPException(status_code=400, detail=f"目标节目名称已存在: {new_dir.name}")
+        _ensure_no_active_job(body.channel_folder, body.episode_folder)
+        old_dir.rename(new_dir)
+        return {
+            "ok": True,
+            "old_episode": old_dir.name,
+            "new_episode": new_dir.name,
+            "episode_dir": str(new_dir),
+        }
+
+    @app.post("/api/episodes/delete")
+    def api_delete_episode(body: DeleteEpisodeRequest) -> dict[str, Any]:
+        settings = load_settings(s_path)
+        root = Path(settings.paths.output_root).resolve()
+        ch_dir = (root / sanitize_segment(body.channel_folder)).resolve()
+        ep_dir = resolve_episode_dir(root, body.channel_folder, body.episode_folder).resolve()
+        if not ep_dir.is_dir() or ep_dir == root or ep_dir == ch_dir or ep_dir.parent != ch_dir:
+            raise HTTPException(status_code=404, detail="未找到可删除的节目目录")
+        _ensure_no_active_job(body.channel_folder, body.episode_folder)
+
+        if body.lang_code is not None and body.lang_code.strip():
+            code = body.lang_code.strip()
+            if code in ("inputs", ".", "..") or "/" in code or "\\" in code:
+                raise HTTPException(status_code=400, detail=f"非法的语种目录名: {code}")
+            lang_dir = (ep_dir / code).resolve()
+            if lang_dir.parent != ep_dir or not lang_dir.is_dir():
+                raise HTTPException(status_code=404, detail=f"未找到语种目录: {code}")
+            shutil.rmtree(lang_dir)
+            if (ep_dir / "review_board.html").exists():
+                meta_p = ep_dir / "inputs" / "source_meta.json"
+                build_review_board(ep_dir, source_meta_path=meta_p if meta_p.exists() else None)
+            return {
+                "ok": True,
+                "deleted": f"{ep_dir.name}/{code}",
+                "lang_status": inspect_episode_language_status(ep_dir),
+            }
+
+        shutil.rmtree(ep_dir)
+        return {"ok": True, "deleted": ep_dir.name}
 
     @app.post("/api/episodes/upload-inputs")
     async def api_upload_inputs(
