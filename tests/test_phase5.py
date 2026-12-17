@@ -648,8 +648,13 @@ def test_resolve_agent_hub_and_remote_routing(tmp_path: Path) -> None:
 
     bat = client.get("/api/resolve/agent/download?os=windows")
     assert bat.status_code == 200 and "publishdeck_resolve_agent.py" in bat.text
+    import io, zipfile
     cmd_mac = client.get("/api/resolve/agent/download?os=macos")
-    assert cmd_mac.status_code == 200 and "python3" in cmd_mac.text
+    assert cmd_mac.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(cmd_mac.content)) as zf:
+        zi = zf.getinfo("PublishDeck-Resolve-Agent.command")
+        assert ((zi.external_attr >> 16) & 0o777) == 0o755
+        assert "python3" in zf.read(zi).decode("utf-8")
 
     # Register remote agent and dispatch inspect command via background poll
     assert client.post("/api/resolve/agent/heartbeat", json={"agent_id": "mac-1", "hostname": "MacStudio", "os_name": "Darwin"}).status_code == 200

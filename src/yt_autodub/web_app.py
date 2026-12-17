@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import io
 import json
 import tempfile
+import zipfile
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
 from yt_autodub.config import (
@@ -926,21 +928,29 @@ def create_app(
             headers={"Content-Disposition": 'attachment; filename="publishdeck_resolve_agent.py"'},
         )
 
-    @app.get("/api/resolve/agent/download", response_class=PlainTextResponse)
-    def api_resolve_agent_download(request: Request, os: str = "windows") -> PlainTextResponse:
+    @app.get("/api/resolve/agent/download")
+    def api_resolve_agent_download(request: Request, os: str = "windows") -> Response:
         server_url = str(request.base_url).rstrip("/")
         kind = os.lower().strip()
         if kind == "macos":
             content = (
                 "#!/bin/bash\n"
+                "set -e\n"
                 f'SERVER="{server_url}"\n'
                 'TMP="/tmp/publishdeck_resolve_agent.py"\n'
                 'curl -fsSL "$SERVER/api/resolve/agent/script.py" -o "$TMP"\n'
                 'exec python3 "$TMP" --server "$SERVER"\n'
             )
-            return PlainTextResponse(
-                content=content,
-                headers={"Content-Disposition": 'attachment; filename="PublishDeck-Resolve-Agent.command"'},
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zi = zipfile.ZipInfo("PublishDeck-Resolve-Agent.command")
+                zi.create_system = 3
+                zi.external_attr = 0o100755 << 16
+                zf.writestr(zi, content.encode("utf-8"))
+            return Response(
+                content=buf.getvalue(),
+                media_type="application/zip",
+                headers={"Content-Disposition": 'attachment; filename="PublishDeck-Resolve-Agent-macOS.zip"'},
             )
         if kind == "py":
             script_path = Path(__file__).resolve().parent / "resolve_agent.py"
