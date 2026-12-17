@@ -35,12 +35,14 @@ from yt_autodub.pipeline import (
     retranslate_episode_metadata,
 )
 from yt_autodub.resolve_agent_hub import ResolveAgentHub, is_local_client, normalize_ip
+from yt_autodub.resolve_agent import AGENT_VERSION
 from yt_autodub.resolve_bridge import (
     export_current_timeline_to_episode,
     import_localized_to_resolve,
     inspect_current_timeline,
 )
 from yt_autodub.review_board import build_review_board, get_lan_ipv4_addresses
+from yt_autodub.subtitle_burner import burn_subtitles_into_video
 from yt_autodub.thumbnail_localizer import extract_thumbnail_text, load_thumbnail_template, render_thumbnail
 from yt_autodub.tts_catalog import (
     TTS_LANGUAGE_CATALOG,
@@ -167,6 +169,8 @@ class ResolveExportRequest(BaseModel):
     export_video: bool = True
     export_srt: bool = True
     video_codec: Literal["h265", "h264"] = "h265"
+    video_audio: bool = False
+    video_burn_subs: bool = False
     agent_id: str | None = None
 
 
@@ -183,6 +187,7 @@ class ResolveAgentPollRequest(BaseModel):
     agent_id: str
     hostname: str = ""
     os_name: str = ""
+    agent_version: str = ""
     timeout: float = 20.0
 
 
@@ -190,6 +195,7 @@ class ResolveAgentHeartbeatRequest(BaseModel):
     agent_id: str
     hostname: str = ""
     os_name: str = ""
+    agent_version: str = ""
 
 
 class ResolveAgentResultRequest(BaseModel):
@@ -1053,12 +1059,14 @@ def create_app(
                     "hostname": matched.hostname,
                     "client_ip": matched.client_ip,
                     "os_name": matched.os_name,
+                    "agent_version": matched.agent_version,
                 }
                 if matched
                 else None
             ),
             "agents": resolve_hub.list_agents(),
             "server_url": str(request.base_url).rstrip("/"),
+            "agent_version_required": AGENT_VERSION,
         }
 
     @app.post("/api/resolve/agent/poll")
@@ -1069,6 +1077,7 @@ def create_app(
             hostname=body.hostname,
             client_ip=client_ip,
             os_name=body.os_name,
+            agent_version=body.agent_version,
             timeout=body.timeout,
         )
         return {"command": cmd}
@@ -1076,7 +1085,7 @@ def create_app(
     @app.post("/api/resolve/agent/heartbeat")
     def api_resolve_agent_heartbeat(request: Request, body: ResolveAgentHeartbeatRequest) -> dict[str, Any]:
         client_ip = request.client.host if request.client else ""
-        resolve_hub.touch_agent(body.agent_id, body.hostname, client_ip, body.os_name)
+        resolve_hub.touch_agent(body.agent_id, body.hostname, client_ip, body.os_name, body.agent_version)
         return {"ok": True}
 
     @app.post("/api/resolve/agent/result/{cmd_id}")
@@ -1173,6 +1182,10 @@ def create_app(
         ep_dir = resolve_episode_dir(settings.paths.output_root, body.channel_folder, body.episode_folder)
         inputs_dir = ep_dir / "inputs"
         client_ip = normalize_ip(request.client.host if request.client else "")
+        burn_subs = bool(body.export_video and body.video_burn_subs)
+        # The subtitle text is needed to burn it after Resolve finishes; always extract it
+        # when burning is requested, even if the user did not separately tick "export SRT".
+        export_srt = bool(body.export_srt or burn_subs)
         try:
             mode, agent = resolve_hub.resolve_target(client_ip, body.agent_id)
             if mode == "missing_agent":
@@ -1190,8 +1203,10 @@ def create_app(
                         "vo_tracks": body.vo_tracks,
                         "me_tracks": body.me_tracks,
                         "export_video": body.export_video,
-                        "export_srt": body.export_srt,
+                        "export_srt": export_srt,
                         "video_codec": body.video_codec,
+                        "video_audio": body.video_audio,
+                        "video_burn_subs": body.video_burn_subs,
                     },
                     timeout=1800.0,
                 )
@@ -1203,18 +1218,44 @@ def create_app(
                 exported_keys = list((res.get("exported") or {}).keys())
                 if exported_keys and not any(chk.get(k) for k in exported_keys):
                     raise RuntimeError("远程达芬奇报告导出完成，但服务器 inputs 目录未收到文件，请检查代理终端日志。")
-                return {**res, "inputs": chk}
-            res = export_current_timeline_to_episode(
-                inputs_dir=inputs_dir,
-                cache_root=settings.paths.cache_root,
-                vo_tracks=body.vo_tracks,
-                me_tracks=body.me_tracks,
-                export_video=body.export_video,
-                export_srt=body.export_srt,
-                video_codec=body.video_codec,
-            )
+            else:
+                res = export_current_timeline_to_episode(
+                    inputs_dir=inputs_dir,
+                    cache_root=settings.paths.cache_root,
+                    vo_tracks=body.vo_tracks,
+                    me_tracks=body.me_tracks,
+                    export_video=body.export_video,
+                    export_srt=export_srt,
+                    video_codec=body.video_codec,
+                    video_audio=body.video_audio,
+                    video_burn_subs=body.video_burn_subs,
+                )
+            if burn_subs:
+                if res.get("native_subtitle_burned"):
+                    # Resolve 21.2.2+ already burned the subtitles natively: no re-encode,
+                    # no quality loss, and no second subtitle pass.
+                    print("[PublishDeck] 字幕已由达芬奇 21.2.2+ 原生烧录完成")
+                    res = {**res, "subtitle_burn": {"applied": True, "engine": "resolve-native"}}
+                else:
+                    # Resolve Studio 21.2.1 accepts ExportSubtitle/BurnIn but renders no
+                    # subtitle pixels. Burn with libass here, after the master has arrived,
+                    # and only replace it once FFmpeg output passes validation.
+                    print(f"[PublishDeck] 烧录母版字幕: {inputs_dir / 'master_video.mp4'}")
+                    burn_info = burn_subtitles_into_video(
+                        inputs_dir / "master_video.mp4",
+                        inputs_dir / "source.srt",
+                        on_log=print,
+                    )
+                    print(f"[PublishDeck] 字幕烧录完成: {burn_info}")
+                    res = {**res, "subtitle_burn": burn_info}
             return {**res, "inputs": _inputs_checklist(inputs_dir)}
         except Exception as exc:
+            # Keep the real reason in the server log: the browser alert only shows it to
+            # the person who clicked export, which is not enough to debug remote agents.
+            import traceback
+
+            print(f"[PublishDeck] Resolve export FAILED: {type(exc).__name__}: {exc}", flush=True)
+            traceback.print_exc()
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/resolve/import")
@@ -1395,6 +1436,32 @@ def create_app(
         if not rec:
             raise HTTPException(status_code=404, detail="Job not found")
         return rec.model_dump()
+
+    @app.post("/api/jobs/{job_id}/pause")
+    def pause_job(job_id: str) -> dict[str, Any]:
+        try:
+            return jm.pause_job(job_id).model_dump()
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Job not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/jobs/{job_id}/resume")
+    def resume_job(job_id: str) -> dict[str, Any]:
+        try:
+            return jm.resume_job(job_id).model_dump()
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Job not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.delete("/api/jobs/{job_id}")
+    def delete_job(job_id: str) -> dict[str, Any]:
+        try:
+            rec = jm.delete_job(job_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Job not found") from exc
+        return {"ok": True, "job": rec.model_dump()}
 
     @app.post("/api/episode/rerender-thumb")
     def rerender_thumb(body: RerenderThumbRequest) -> dict[str, Any]:

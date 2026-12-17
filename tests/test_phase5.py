@@ -77,7 +77,23 @@ def test_mix_with_me_wav_and_scratch_dir(tmp_path: Path) -> None:
 
 
 def test_resolve_bridge_mocked_live_export(tmp_path: Path) -> None:
+    class _FakeClip:
+        def __init__(self, track: int, label: str, enabled: bool = True):
+            self.track = track
+            self.label = label
+            self.enabled = enabled
+
+        def GetClipEnabled(self): return self.enabled
+
+        def SetClipEnabled(self, value):
+            self.enabled = bool(value)
+            return True
+
     class _FakeTimeline:
+        def __init__(self):
+            self.states = {1: True, 2: True}
+            self.clips = {1: [_FakeClip(1, "vo")], 2: [_FakeClip(2, "me")]}
+
         def GetName(self): return "MainEdit"
         def GetSetting(self, k): return "30"
         def GetStartFrame(self): return 0
@@ -85,17 +101,17 @@ def test_resolve_bridge_mocked_live_export(tmp_path: Path) -> None:
         def GetMarkers(self): return {0: {"name": "Intro"}}
         def GetTrackCount(self, t): return 2 if t == "audio" else 1
         def GetTrackName(self, t, i): return "VO_Main" if i == 1 else "BGM_SFX"
-        def GetIsTrackEnabled(self, t, i): return True
+        def GetIsTrackEnabled(self, t, i): return self.states[i]
         def SetTrackEnable(self, t, i, v): self.states[i] = v
+        def GetItemListInTrack(self, t, i): return list(self.clips.get(i, [])) if t == "audio" else []
         def Export(self, path, et, es):
             Path(path).write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n", encoding="utf-8")
             return True
-        states = {1: True, 2: True}
 
     tl = _FakeTimeline()
 
     class _FakeProject:
-        def __init__(self): self.renders = []
+        def __init__(self): self.renders = []; self.cur = {}
         def GetName(self): return "MyProject"
         def GetCurrentTimeline(self): return tl
         def SetCurrentRenderFormatAndCodec(self, fmt, codec): pass
@@ -105,14 +121,21 @@ def test_resolve_bridge_mocked_live_export(tmp_path: Path) -> None:
             td = Path(self.cur["TargetDir"])
             name = self.cur["CustomName"]
             ext = "mp4" if self.cur.get("ExportVideo") else "wav"
-            (td / f"{name}.{ext}").write_bytes(b"rendered")
+            active = []
+            for i in range(1, tl.GetTrackCount("audio") + 1):
+                if tl.GetIsTrackEnabled("audio", i):
+                    active += [c.label for c in tl.GetItemListInTrack("audio", i) if c.GetClipEnabled()]
+            self.renders.append({"name": name, "settings": dict(self.cur), "active": active})
+            # Simulate Resolve: only clips that are enabled on enabled tracks reach the file.
+            (td / f"{name}.{ext}").write_bytes(("rendered:" + name + ":" + ",".join(active)).encode() * 1000)
         def IsRenderingInProgress(self): return False
 
     class _FakeResolve:
         EXPORT_SRT = 1
         EXPORT_NONE = 0
 
-    info = inspect_current_timeline(resolve=_FakeResolve(), project=_FakeProject())
+    project = _FakeProject()
+    info = inspect_current_timeline(resolve=_FakeResolve(), project=project)
     assert info["audio_tracks"][0]["role"] == "vo"
     assert info["audio_tracks"][1]["role"] == "me"
 
@@ -122,14 +145,42 @@ def test_resolve_bridge_mocked_live_export(tmp_path: Path) -> None:
         vo_tracks=[1],
         me_tracks=[2],
         resolve=_FakeResolve(),
-        project=_FakeProject(),
+        project=project,
     )
     assert (tmp_path / "inputs" / "master_video.mp4").exists()
     assert (tmp_path / "inputs" / "stem_vo.wav").exists()
     assert (tmp_path / "inputs" / "stem_me.wav").exists()
     assert (tmp_path / "inputs" / "source.srt").exists()
     assert tl.states == {1: True, 2: True}
+    assert all(c.enabled for clips in tl.clips.values() for c in clips)
     assert res["timeline_name"] == "MainEdit"
+    assert res["video_audio"] is False and res["video_burn_subs"] is False
+    by_name = {r["name"]: r for r in project.renders}
+    assert by_name["master_video"]["active"] == ["vo", "me"]
+    assert by_name["stem_vo"]["active"] == ["vo"]
+    assert by_name["stem_me"]["active"] == ["me"]
+    assert by_name["master_video"]["settings"]["ExportAudio"] is False
+    assert by_name["master_video"]["settings"]["ExportSubtitle"] is False
+
+    # Opt-in master audio + burned subtitles are forwarded to Resolve's render settings.
+    res2 = export_current_timeline_to_episode(
+        inputs_dir=tmp_path / "inputs2",
+        cache_root=tmp_path / "cache",
+        vo_tracks=[1],
+        me_tracks=[2],
+        export_srt=False,
+        video_audio=True,
+        video_burn_subs=True,
+        resolve=_FakeResolve(),
+        project=project,
+    )
+    master2 = [r for r in project.renders if r["name"] == "master_video"][-1]
+    assert master2["settings"]["ExportAudio"] is True
+    # Resolve 21.2.1 ignores native BurnIn, so the server burns subtitles with FFmpeg after export.
+    assert master2["settings"]["ExportSubtitle"] is False
+    assert "SubtitleFormat" not in master2["settings"]
+    assert res2["video_audio"] is True and res2["video_burn_subs"] is True
+    assert tl.states == {1: True, 2: True}
 
 
 def test_youtube_workspace_and_web_v2_api(tmp_path: Path) -> None:

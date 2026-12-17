@@ -10,6 +10,7 @@ import numpy as np
 import soundfile as sf
 
 from yt_autodub.config import LanguageConfig, Settings, resolve_runtime_paths
+from yt_autodub.job_control import checkpoint
 from yt_autodub.ollama_client import OllamaClient
 from yt_autodub.srt_translator import apply_pronunciation_map
 from yt_autodub.tts_text_norm import normalize_tts_numbers
@@ -313,6 +314,7 @@ def dub_language_segments(
     try:
         active_worker.start()
         for seg, slot_sec in zip(segments, slots, strict=True):
+            checkpoint()
             sid = int(seg["id"])
             seg_tts = normalize_tts_numbers(seg["tts_text"], lang_code)
             raw_wav = active_worker.synthesize(
@@ -324,6 +326,7 @@ def dub_language_segments(
                 label=f"{lang_code}_{sid:04d}",
                 lang_code=lang_code,
             )
+            checkpoint()
             trimmed_wav = seg_dir / f"seg_{sid:04d}_trim.wav"
             actual_dur = trim_silence(raw_wav, trimmed_wav)
             ratio = actual_dur / max(0.2, slot_sec)
@@ -342,6 +345,7 @@ def dub_language_segments(
                         label=f"{lang_code}_{sid:04d}_spd",
                         lang_code=lang_code,
                     )
+                    checkpoint()
                     actual_dur = trim_silence(raw2, trimmed_wav)
                 else:
                     speed_applied = min(1.25, round(ratio * 1.02, 3))
@@ -385,6 +389,7 @@ def dub_language_segments(
             active_worker.start()
             try:
                 for item in results:
+                    checkpoint()
                     sid = item["id"]
                     if sid not in condensed_map:
                         continue
@@ -406,6 +411,7 @@ def dub_language_segments(
                         label=f"{lang_code}_{sid:04d}_cond",
                         lang_code=lang_code,
                     )
+                    checkpoint()
                     trimmed_wav = seg_dir / f"seg_{sid:04d}_cond_trim.wav"
                     actual_dur = trim_silence(raw_wav, trimmed_wav)
                     ratio = actual_dur / max(0.2, item["slot_sec"])
@@ -429,6 +435,7 @@ def dub_language_segments(
     manifest: list[dict[str, Any]] = []
 
     for item in results:
+        checkpoint()
         sid = item["id"]
         wav_48k = seg_dir / f"seg_{sid:04d}_48k.wav"
         samples = _resample_to_48k_mono(Path(item["wav_path"]), wav_48k)
@@ -502,6 +509,7 @@ def dub_multi_language(
             continue
         with VoiceRTXWorker(settings.voice_rtx.root, engine=engine, settings=settings) as worker:
             for code in codes:
+                checkpoint()
                 lang_out = Path(out_dir) / code
                 outputs[code] = dub_language_segments(
                     segments_path=segments_by_lang[code],

@@ -11,11 +11,19 @@ from pathlib import Path
 from typing import Any
 
 from yt_autodub.resolve_agent import (
+    _assert_stems_distinct,
+    _copy_export_file,
     _export_timeline_srt,
     _format_srt_timestamp,
+    _isolate_audio_tracks,
+    _native_subtitle_burn_supported,
+    _render_master_video,
     _render_and_wait,
+    _render_stem,
     _select_audio_wav_format,
     _select_video_format,
+    _snapshot_audio_state,
+    _restore_audio_state,
 )
 
 _VO_NAME_RE = re.compile(r"(?:^|\b)(?:VO|VOICE|DIALOG|人声|干声|旁白|配音)", re.IGNORECASE)
@@ -249,10 +257,16 @@ def export_current_timeline_to_episode(
     export_video: bool = True,
     export_srt: bool = True,
     video_codec: str = "h265",
+    video_audio: bool = False,
+    video_burn_subs: bool = False,
     resolve: Any = None,
     project: Any = None,
 ) -> dict[str, Any]:
-    """Export master_video.mp4, stem_vo.wav, stem_me.wav, source.srt into inputs_dir via local staging."""
+    """Export master_video.mp4, stem_vo.wav, stem_me.wav, source.srt into inputs_dir via local staging.
+
+    Stem isolation and master render options share the same implementation as the LAN
+    Resolve agent, so server-local and remote exports behave identically.
+    """
     if resolve is None or project is None:
         resolve, project = connect_resolve()
     tl = project.GetCurrentTimeline()
@@ -260,84 +274,65 @@ def export_current_timeline_to_episode(
         raise RuntimeError("当前达芬奇工程没有打开任何时间线")
 
     info = inspect_current_timeline(resolve=resolve, project=project)
+    if export_video and video_burn_subs and int(info.get("subtitle_track_count") or 0) <= 0:
+        raise RuntimeError("当前达芬奇时间线没有字幕轨，无法烧录字幕。请先将字幕放到时间线，或取消“母版烧录字幕”。")
+    if set(vo_tracks) & set(me_tracks):
+        raise RuntimeError(f"同一条音轨不能同时属于人声和音乐音效: {sorted(set(vo_tracks) & set(me_tracks))}")
     dest_dir = Path(inputs_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     stage_dir = Path(cache_root) / "resolve_stage" / uuid.uuid4().hex[:8]
     stage_dir.mkdir(parents=True, exist_ok=True)
 
-    track_count = int(tl.GetTrackCount("audio"))
-    orig_states = {i: bool(tl.GetIsTrackEnabled("audio", i)) for i in range(1, track_count + 1)}
-
-    def _enable_only(indices: list[int]) -> None:
-        allowed = set(indices)
-        for i in range(1, track_count + 1):
-            tl.SetTrackEnable("audio", i, i in allowed)
-
+    snap = _snapshot_audio_state(tl)
+    resolve_version = ""
+    if hasattr(resolve, "GetVersionString"):
+        try:
+            resolve_version = str(resolve.GetVersionString() or "")
+        except Exception:
+            resolve_version = ""
+    native_burn = bool(_native_subtitle_burn_supported(resolve_version))
+    info["resolve_version"] = resolve_version
+    native_subtitle_burned = False
     exported: dict[str, str] = {}
     try:
         if export_video:
-            _select_video_format(project, video_codec)
-            _render_and_wait(project, {
-                "TargetDir": str(stage_dir),
-                "CustomName": "master_video",
-                "ExportVideo": True,
-                "ExportAudio": False,
-            })
-            vid_src = next((p for p in stage_dir.glob("master_video.*") if p.stat().st_size > 0), None)
-            if not vid_src:
-                raise RuntimeError("达芬奇未生成有效的 master_video 视频文件")
-            shutil.copy2(vid_src, dest_dir / "master_video.mp4")
+            vid_src, selected_codec, native_subtitle_burned = _render_master_video(
+                project, tl, snap, stage_dir, video_codec, bool(video_audio), bool(video_burn_subs),
+                native_burn=native_burn,
+            )
+            print(f"[PublishDeck Resolve Bridge] 母版视频编码: {selected_codec}")
+            _copy_export_file(vid_src, dest_dir / "master_video.mp4")
             exported["master_video"] = str(dest_dir / "master_video.mp4")
 
+        vo_src: Path | None = None
         if vo_tracks:
-            wav_codec = _select_audio_wav_format(project)
-            _enable_only(vo_tracks)
-            _render_and_wait(project, {
-                "TargetDir": str(stage_dir),
-                "CustomName": "stem_vo",
-                "ExportVideo": False,
-                "ExportAudio": True,
-                "AudioCodec": wav_codec,
-                "AudioBitDepth": 24,
-                "AudioSampleRate": 48000,
-            })
-            vo_src = next((p for p in stage_dir.glob("stem_vo.*") if p.stat().st_size > 0), None)
-            if not vo_src:
-                raise RuntimeError("达芬奇未生成有效的 stem_vo 音频文件")
-            shutil.copy2(vo_src, dest_dir / "stem_vo.wav")
+            vo_src = _render_stem(project, tl, snap, stage_dir, "stem_vo", vo_tracks)
+            _copy_export_file(vo_src, dest_dir / "stem_vo.wav")
             exported["stem_vo"] = str(dest_dir / "stem_vo.wav")
 
+        me_src: Path | None = None
         if me_tracks:
-            wav_codec = _select_audio_wav_format(project)
-            _enable_only(me_tracks)
-            _render_and_wait(project, {
-                "TargetDir": str(stage_dir),
-                "CustomName": "stem_me",
-                "ExportVideo": False,
-                "ExportAudio": True,
-                "AudioCodec": wav_codec,
-                "AudioBitDepth": 24,
-                "AudioSampleRate": 48000,
-            })
-            me_src = next((p for p in stage_dir.glob("stem_me.*") if p.stat().st_size > 0), None)
-            if not me_src:
-                raise RuntimeError("达芬奇未生成有效的 stem_me 音频文件")
-            shutil.copy2(me_src, dest_dir / "stem_me.wav")
+            me_src = _render_stem(project, tl, snap, stage_dir, "stem_me", me_tracks)
+            _copy_export_file(me_src, dest_dir / "stem_me.wav")
             exported["stem_me"] = str(dest_dir / "stem_me.wav")
+
+        # Put the original mix back before any later render, then make sure Resolve really
+        # produced two different files instead of silently rendering the full mix twice.
+        _isolate_audio_tracks(tl, snap, None)
+        _assert_stems_distinct(vo_src, me_src)
 
         if export_srt and info["subtitle_track_count"] > 0:
             srt_stage = stage_dir / "source.srt"
             cue_count = _export_timeline_srt(tl, resolve, info["start_frame"], info["fps"], srt_stage)
             if cue_count > 0 and srt_stage.exists():
-                shutil.copy2(srt_stage, dest_dir / "source.srt")
+                _copy_export_file(srt_stage, dest_dir / "source.srt")
                 exported["source_srt"] = str(dest_dir / "source.srt")
             elif not export_video and not vo_tracks and not me_tracks:
                 raise RuntimeError("当前达芬奇时间线的字幕轨为空，未读取到任何字幕条目。")
         elif export_srt and not export_video and not vo_tracks and not me_tracks:
             raise RuntimeError("当前达芬奇时间线没有字幕轨，请先将字幕拖入时间线后再提取。")
     finally:
-        for i, enabled in orig_states.items():
-            tl.SetTrackEnable("audio", i, enabled)
+        _restore_audio_state(tl, snap)
         shutil.rmtree(stage_dir, ignore_errors=True)
 
     tinfo_path = dest_dir / "timeline_info.json"
@@ -347,7 +342,15 @@ def export_current_timeline_to_episode(
             prev_exported = dict(json.loads(tinfo_path.read_text(encoding="utf-8")).get("exported") or {})
         except Exception:
             prev_exported = {}
-    meta_out = {**info, "vo_tracks": vo_tracks, "me_tracks": me_tracks, "exported": {**prev_exported, **exported}}
+    meta_out = {
+        **info,
+        "vo_tracks": vo_tracks,
+        "me_tracks": me_tracks,
+        "video_audio": bool(video_audio and export_video),
+        "video_burn_subs": bool(video_burn_subs and export_video),
+        "native_subtitle_burned": bool(native_subtitle_burned),
+        "exported": {**prev_exported, **exported},
+    }
     tinfo_path.write_text(json.dumps(meta_out, ensure_ascii=False, indent=2), encoding="utf-8")
     return meta_out
 

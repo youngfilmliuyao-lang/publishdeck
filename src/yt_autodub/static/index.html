@@ -120,6 +120,10 @@
     .b-miss, .b-queued { background: #eeeeec; color: var(--muted); }
     .b-running { background: var(--accent-soft); color: var(--accent); }
     .b-failed { background: var(--danger-bg); color: var(--danger); }
+    .b-paused, .b-pausing, .b-cancelling { background: var(--warn-bg); color: var(--warn); }
+    .b-cancelled { background: #eeeeec; color: var(--muted); }
+    .job-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    .job-actions .btn { padding: 4px 10px; font-size: 12px; }
 
     .lib-layout { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 16px; }
     @media (max-width: 960px) { .lib-layout { grid-template-columns: 1fr; } }
@@ -229,7 +233,7 @@
         <!-- DaVinci Resolve 1-Click Export -->
         <div class="card">
           <h3>达芬奇一键导出（当前电脑工程）</h3>
-          <p class="muted" style="margin-top:0;">直接读取当前打开本窗口的这台电脑上已运行的 DaVinci Resolve 时间线，一键导出 H.265 无声母版视频、24-bit WAV 人声干声(VO)与音乐音效(M&amp;E)和原字幕。</p>
+          <p class="muted" style="margin-top:0;">直接读取当前打开本窗口的这台电脑上已运行的 DaVinci Resolve 时间线，一键导出 H.265 母版视频（可选带声音、烧录字幕）、24-bit WAV 人声干声(VO)与音乐音效(M&amp;E)和原字幕。</p>
           <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;">
             <select id="resolve-target-agent" style="flex:1;min-width:170px;padding:5px;font-size:12px;">
               <option value="auto">自动匹配当前电脑</option>
@@ -264,6 +268,12 @@
               <option value="h265" selected>视频编码: H.265 (默认)</option>
               <option value="h264">视频编码: H.264</option>
             </select>
+            <label class="lang-pill" title="把时间线原混音一并写进母版视频（人声 + 背景音乐/音效）。不勾选时母版为无声视频。">
+              <input type="checkbox" id="resolve-video-audio" onchange="saveStudioState()"> 母版带声音
+            </label>
+            <label class="lang-pill" title="把时间线字幕轨烧录进母版视频画面（原文字幕）。达芬奇 21.2.2+ 原生烧录；旧版由服务器自动补烧，约需几分钟。不勾选时母版不带字幕。">
+              <input type="checkbox" id="resolve-video-burn-subs" onchange="saveStudioState()"> 母版烧录字幕
+            </label>
             <button class="btn secondary" id="btn-resolve-export-srt" style="display:none;" onclick="exportSrtOnlyFromResolve()">仅提取字幕 (.srt)</button>
             <button class="btn ok" id="btn-resolve-export" style="display:none;" onclick="exportFromResolve()">一键导出到本期 inputs</button>
           </div>
@@ -572,6 +582,7 @@
     let channelsData = [];
     let currentEp = { channel_folder: '', episode_folder: '' };
     let currentLibEp = null;
+    let lastResolveInfo = null;
     const openJobLogs = new Set();
     const jobLogScroll = new Map();
 
@@ -644,6 +655,8 @@
           ep_exist: document.getElementById('st-ep-exist')?.value || '',
           source_lang: document.getElementById('st-source')?.value || 'zh',
           video_codec: document.getElementById('resolve-video-codec')?.value || 'h265',
+          video_audio: !!document.getElementById('resolve-video-audio')?.checked,
+          video_burn_subs: !!document.getElementById('resolve-video-burn-subs')?.checked,
           meta_title: document.getElementById('meta-title')?.value || '',
           meta_tags: document.getElementById('meta-tags')?.value || '',
           meta_desc: document.getElementById('meta-desc')?.value || '',
@@ -679,6 +692,8 @@
       }
       if (saved.source_lang) document.getElementById('st-source').value = saved.source_lang;
       if (saved.video_codec) document.getElementById('resolve-video-codec').value = saved.video_codec;
+      document.getElementById('resolve-video-audio').checked = !!saved.video_audio;
+      document.getElementById('resolve-video-burn-subs').checked = !!saved.video_burn_subs;
       if (saved.meta_title) document.getElementById('meta-title').value = saved.meta_title;
       if (saved.meta_tags) document.getElementById('meta-tags').value = saved.meta_tags;
       if (saved.meta_desc) document.getElementById('meta-desc').value = saved.meta_desc;
@@ -1080,7 +1095,8 @@
         const prev = sel.value || 'auto';
         const opts = ['<option value="auto">自动匹配当前电脑</option>'];
         for (const ag of (st.agents || [])) {
-          opts.push(`<option value="${ag.agent_id}">${ag.hostname} (${ag.client_ip} · ${ag.os_name})</option>`);
+          const oldAgent = st.agent_version_required && ag.agent_version !== st.agent_version_required;
+          opts.push(`<option value="${ag.agent_id}">${ag.hostname} (${ag.client_ip} · ${ag.os_name})${oldAgent ? ' · 旧版代理，请重启更新' : ''}</option>`);
         }
         opts.push('<option value="server">服务器本机 (PublishDeck 主机)</option>');
         sel.innerHTML = opts.join('');
@@ -1102,8 +1118,14 @@
           statusEl.innerHTML = `<span style="color:var(--ok);">✓ 当前为服务器本机 (${st.client_ip})，可直接读取达芬奇</span>`;
           boxEl.style.display = 'none';
         } else if (st.matched_agent) {
-          statusEl.innerHTML = `<span style="color:var(--ok);">✓ 已连接当前电脑代理：${st.matched_agent.hostname} (${st.matched_agent.client_ip})</span>`;
-          boxEl.style.display = 'none';
+          const oldAgent = st.agent_version_required && st.matched_agent.agent_version !== st.agent_version_required;
+          if (oldAgent) {
+            statusEl.innerHTML = `<span style="color:var(--warn);">⚠ 当前电脑代理 ${st.matched_agent.hostname} (${st.matched_agent.client_ip}) 是旧版本，请在 Mac/该电脑上重新运行一次启动命令完成更新（旧版会导致人声与 M&amp;E 导出相同，且母版无声音/字幕开关）。</span>`;
+            boxEl.style.display = 'block';
+          } else {
+            statusEl.innerHTML = `<span style="color:var(--ok);">✓ 已连接当前电脑代理：${st.matched_agent.hostname} (${st.matched_agent.client_ip})</span>`;
+            boxEl.style.display = 'none';
+          }
         } else {
           statusEl.innerHTML = `<span style="color:var(--warn);">当前电脑 (${st.client_ip}) 未连接达芬奇桥接代理</span>`;
           boxEl.style.display = 'block';
@@ -1136,12 +1158,14 @@
       const agentId = document.getElementById('resolve-target-agent').value || 'auto';
       const res = await fetch(`/api/resolve/timeline?agent_id=${encodeURIComponent(agentId)}`);
       const d = await res.json();
+      lastResolveInfo = d;
       const infoEl = document.getElementById('resolve-info');
       const trEl = document.getElementById('resolve-tracks');
       if (!d.running) {
         infoEl.innerHTML = `<span style="color:var(--warn);">${d.message || '达芬奇未运行'}</span>`;
         if (d.needs_agent) document.getElementById('resolve-agent-box').style.display = 'block';
         trEl.innerHTML = '';
+        lastResolveInfo = null;
         document.getElementById('btn-resolve-export').style.display = 'none';
         document.getElementById('btn-resolve-export-srt').style.display = 'none';
         return;
@@ -1173,9 +1197,15 @@
       const btn = document.getElementById('btn-resolve-export');
       const infoEl = document.getElementById('resolve-info');
       const agentId = document.getElementById('resolve-target-agent').value || 'auto';
+      const withAudio = !!document.getElementById('resolve-video-audio')?.checked;
+      const burnSubs = !!document.getElementById('resolve-video-burn-subs')?.checked;
+      if (burnSubs && (!lastResolveInfo || !lastResolveInfo.subtitle_track_count)) {
+        alert('当前达芬奇时间线没有字幕轨，无法烧录字幕。请先将字幕放到时间线，或取消勾选“母版烧录字幕”。');
+        return;
+      }
       btn.disabled = true;
       const oldHtml = infoEl.innerHTML;
-      infoEl.innerHTML = '<span style="color:var(--accent);">正在从当前电脑达芬奇导出并同步到本期 inputs，请稍候...</span>';
+      infoEl.innerHTML = `<span style="color:var(--accent);">正在从当前电脑达芬奇导出并同步到本期 inputs，请稍候...${burnSubs ? '（字幕烧录中；若使用旧版达芬奇，服务器补烧可能需要额外几分钟，请勿关闭页面）' : ''}</span>`;
       try {
         const res = await fetch('/api/resolve/export', {
           method:'POST', headers:{'Content-Type':'application/json'},
@@ -1184,6 +1214,8 @@
             vo_tracks: vo,
             me_tracks: me,
             video_codec: document.getElementById('resolve-video-codec')?.value || 'h265',
+            video_audio: withAudio,
+            video_burn_subs: burnSubs,
             agent_id: agentId,
           })
         });
@@ -1405,6 +1437,30 @@
       else openJobLogs.delete(jobId);
     }
 
+    async function jobAction(jobId, action, btn) {
+      if (action === 'delete') {
+        const ok = confirm('确定删除这个任务吗？\n\n· 排队中的任务会立刻移除\n· 正在运行的任务会在当前步骤到达安全点后停止并从队列移除\n· 不会删除已生成的文件');
+        if (!ok) return;
+      }
+      if (btn) btn.disabled = true;
+      try {
+        const url = action === 'delete'
+          ? `/api/jobs/${encodeURIComponent(jobId)}`
+          : `/api/jobs/${encodeURIComponent(jobId)}/${action}`;
+        const res = await fetch(url, { method: action === 'delete' ? 'DELETE' : 'POST' });
+        if (!res.ok) {
+          let detail = await res.text();
+          try { detail = JSON.parse(detail).detail || detail; } catch (e) {}
+          alert('操作失败: ' + detail);
+        }
+      } catch (e) {
+        alert('操作失败: ' + e);
+      } finally {
+        if (btn) btn.disabled = false;
+        await loadJobs();
+      }
+    }
+
     async function loadJobs() {
       document.querySelectorAll('#jobs-list details[data-job-id]').forEach(el => {
         const pre = el.querySelector('pre');
@@ -1419,15 +1475,28 @@
         remix_audio: '补合成混音',
         retranslate_meta: '重翻文案',
       };
+      const statusLabels = {
+        queued: '排队中', running: '运行中', pausing: '准备暂停', paused: '已暂停',
+        cancelling: '正在取消', cancelled: '已取消', completed: '已完成', failed: '失败',
+      };
       document.getElementById('jobs-list').innerHTML = jobs.map(j => {
         const isOpen = openJobLogs.has(j.job_id) ? 'open' : '';
         const tLabel = taskLabels[j.task_type] || j.task_type || '任务';
+        const isPaused = j.status === 'paused' || j.status === 'pausing';
+        const canTogglePause = ['queued', 'running', 'pausing', 'paused'].includes(j.status);
+        const isCancelling = j.status === 'cancelling';
         return `
         <div class="card">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-            <div><strong>${j.channel} / ${j.episode}</strong> <span class="badge b-running">${tLabel}</span> <span class="badge b-${j.status}">${j.status}</span> <span class="muted">[${j.stage}] 来自 ${j.submitted_by}</span></div>
-            <div class="muted">${j.episode_dir}</div>
+            <div><strong>${j.channel} / ${j.episode}</strong> <span class="badge b-running">${tLabel}</span> <span class="badge b-${j.status}">${statusLabels[j.status] || j.status}</span> <span class="muted">[${j.stage}] 来自 ${j.submitted_by}</span></div>
+            <div class="job-actions">
+              ${canTogglePause ? (isPaused
+                ? `<button class="btn secondary" onclick="jobAction('${j.job_id}','resume',this)">继续</button>`
+                : `<button class="btn secondary" title="排队中的任务会立即暂停；运行中的任务会在当前步骤到达安全点后暂停" onclick="jobAction('${j.job_id}','pause',this)">暂停</button>`) : ''}
+              ${isCancelling ? '<span class="muted" style="font-size:12px;">正在等待当前步骤停止…</span>' : `<button class="btn secondary" onclick="jobAction('${j.job_id}','delete',this)">删除</button>`}
+            </div>
           </div>
+          <div class="muted" style="font-size:12px;margin-top:4px;">${j.episode_dir}</div>
           <div style="margin-top:6px;font-size:13px;">${j.message}</div>
           <details data-job-id="${j.job_id}" ${isOpen} ontoggle="onJobLogToggle('${j.job_id}', this)" style="margin-top:8px;">
             <summary style="cursor:pointer;font-size:12px;color:var(--muted);">查看日志 (${j.logs.length})</summary>

@@ -51,6 +51,7 @@ class AgentInfo:
     os_name: str
     connected_at: float
     last_seen: float
+    agent_version: str = ""
     cmd_queue: queue.Queue[dict[str, Any]] = field(default_factory=queue.Queue)
 
 
@@ -77,7 +78,14 @@ class ResolveAgentHub:
         for aid in stale_ids:
             self._agents.pop(aid, None)
 
-    def touch_agent(self, agent_id: str, hostname: str, client_ip: str | None, os_name: str) -> AgentInfo:
+    def touch_agent(
+        self,
+        agent_id: str,
+        hostname: str,
+        client_ip: str | None,
+        os_name: str,
+        agent_version: str = "",
+    ) -> AgentInfo:
         norm_ip = normalize_ip(client_ip)
         now = time.time()
         with self._lock:
@@ -90,6 +98,7 @@ class ResolveAgentHub:
                     os_name=os_name or "unknown",
                     connected_at=now,
                     last_seen=now,
+                    agent_version=agent_version or "",
                 )
                 self._agents[agent_id] = ag
             else:
@@ -97,6 +106,8 @@ class ResolveAgentHub:
                 ag.client_ip = norm_ip or ag.client_ip
                 ag.os_name = os_name or ag.os_name
                 ag.last_seen = now
+                if agent_version:
+                    ag.agent_version = agent_version
             return ag
 
     def register_or_poll(
@@ -105,9 +116,10 @@ class ResolveAgentHub:
         hostname: str,
         client_ip: str | None,
         os_name: str,
+        agent_version: str = "",
         timeout: float = 20.0,
     ) -> dict[str, Any] | None:
-        ag = self.touch_agent(agent_id, hostname, client_ip, os_name)
+        ag = self.touch_agent(agent_id, hostname, client_ip, os_name, agent_version)
         try:
             cmd = ag.cmd_queue.get(timeout=max(0.05, min(float(timeout), 25.0)))
             ag.last_seen = time.time()
@@ -136,6 +148,7 @@ class ResolveAgentHub:
                     "hostname": ag.hostname,
                     "client_ip": ag.client_ip,
                     "os_name": ag.os_name,
+                    "agent_version": ag.agent_version,
                     "last_seen": ag.last_seen,
                 }
                 for ag in self._agents.values()

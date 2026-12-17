@@ -20,6 +20,17 @@ from pathlib import Path
 from typing import Any
 
 _VO_NAME_RE = re.compile(r"(?:^|\b)(?:VO|VOICE|DIALOG|人声|干声|旁白|配音)", re.IGNORECASE)
+AGENT_VERSION = "1.3.1"
+
+
+def _parse_resolve_version(text: str) -> tuple[int, int, int]:
+    match = re.search(r"(\d+)\.(\d+)\.(\d+)", str(text or ""))
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3))) if match else (0, 0, 0)
+
+
+def _native_subtitle_burn_supported(resolve_version: str) -> bool:
+    """Resolve 21.2.2 is the first build that actually burns scripted subtitle renders."""
+    return _parse_resolve_version(resolve_version) >= (21, 2, 2)
 
 
 def connect_resolve() -> tuple[Any, Any]:
@@ -110,8 +121,16 @@ def handle_inspect() -> dict[str, Any]:
         {"index": i, "name": name, "enabled": enabled, "role": _guess_track_role(name, i, has_explicit_vo)}
         for i, name, enabled in raw_tracks
     ]
+    resolve_version = ""
+    if hasattr(resolve, "GetVersionString"):
+        try:
+            resolve_version = str(resolve.GetVersionString() or "")
+        except Exception:
+            resolve_version = ""
     return {
         "running": True,
+        "agent_version": AGENT_VERSION,
+        "resolve_version": resolve_version,
         "hostname": socket.gethostname(),
         "os_name": platform.system(),
         "project_name": str(project.GetName() or ""),
@@ -159,21 +178,39 @@ def _select_video_format(project: Any, video_codec: str = "h265") -> str:
 
 
 def _select_audio_wav_format(project: Any) -> str:
-    if hasattr(project, "GetRenderPresetList") and hasattr(project, "LoadRenderPreset"):
-        try:
-            presets = project.GetRenderPresetList() or []
-            for p in presets:
-                low = str(p).lower()
-                if "audio only" in low or "仅音频" in str(p) or "僅音訊" in str(p):
-                    project.LoadRenderPreset(p)
-                    break
-        except Exception:
-            pass
+    """Select 24-bit WAV for audio-only stem renders (Resolve 20/21 compatible).
 
+    Resolve 21.2 exposes audio formats through GetAudioRenderFormats /
+    GetAudioRenderCodecs (codec id "lpcm"), while its legacy
+    SetCurrentRenderFormatAndCodec("wav", ...) call returns False once a video format has
+    been selected.  The documented AudioFormat/AudioCodec render settings do work and
+    are the only reliable way there: without them stems are silently written as an
+    MP4/MOV container with a .wav filename.  Older Resolve builds use the legacy calls.
+    """
     project.SetRenderSettings({"ExportVideo": False, "ExportAudio": True})
 
     wav_ext = "wav"
-    if hasattr(project, "GetRenderFormats"):
+    wav_codec = "LinearPCM"
+    used_audio_api = False
+    if hasattr(project, "GetAudioRenderFormats") and hasattr(project, "GetAudioRenderCodecs"):
+        try:
+            audio_formats = project.GetAudioRenderFormats() or {}
+            for k, v in audio_formats.items():
+                if str(v).lower() == "wav" or "wave" in str(k).lower() or "wav" in str(v).lower():
+                    wav_ext = str(v)
+                    break
+            codecs = project.GetAudioRenderCodecs(wav_ext) or {}
+            vals = [str(v) for v in codecs.values()]
+            picked = next((v for v in vals if "pcm" in v.lower() or "lpcm" in v.lower()), "")
+            if not picked:
+                picked = next((str(v) for k, v in codecs.items() if "pcm" in str(k).lower()), "")
+            if picked:
+                wav_codec = picked
+                used_audio_api = True
+        except Exception:
+            used_audio_api = False
+
+    if not used_audio_api and hasattr(project, "GetRenderFormats"):
         try:
             formats = project.GetRenderFormats() or {}
             vals = [str(v) for v in formats.values()]
@@ -187,8 +224,7 @@ def _select_audio_wav_format(project: Any) -> str:
         except Exception:
             pass
 
-    wav_codec = "LinearPCM"
-    if hasattr(project, "GetRenderCodecs"):
+    if not used_audio_api and hasattr(project, "GetRenderCodecs"):
         try:
             codecs = project.GetRenderCodecs(wav_ext) or {}
             vals = [str(v) for v in codecs.values()]
@@ -205,19 +241,263 @@ def _select_audio_wav_format(project: Any) -> str:
         except Exception:
             pass
 
-    ok = project.SetCurrentRenderFormatAndCodec(wav_ext, wav_codec)
-    if not ok:
-        project.SetCurrentRenderFormatAndCodec("wav", "LinearPCM")
+    # AudioFormat/AudioCodec in the render settings are what Resolve 21.2 actually uses
+    # for ExportVideo=False.  Include them for legacy builds too (unknown keys are ignored).
+    project.SetRenderSettings({
+        "ExportVideo": False,
+        "ExportAudio": True,
+        "AudioFormat": wav_ext,
+        "AudioCodec": wav_codec,
+    })
+    try:
+        if not project.SetCurrentRenderFormatAndCodec(wav_ext, wav_codec) and not used_audio_api:
+            project.SetCurrentRenderFormatAndCodec("wav", "LinearPCM")
+    except Exception:
+        if not used_audio_api:
+            try:
+                project.SetCurrentRenderFormatAndCodec("wav", "LinearPCM")
+            except Exception:
+                pass
     return wav_codec
+
+
+def _snapshot_audio_state(tl: Any) -> dict[str, Any]:
+    """Remember every audio track / clip state before temporarily isolating stems."""
+    track_count = int(tl.GetTrackCount("audio") or 0)
+    tracks: dict[int, bool] = {}
+    for i in range(1, track_count + 1):
+        try:
+            tracks[i] = bool(tl.GetIsTrackEnabled("audio", i))
+        except Exception:
+            tracks[i] = True
+    # Save per-track clip flags in timeline order. Resolve's SWIG clip wrappers can go
+    # stale after a render job, and two GetItemListInTrack() calls return different Python
+    # wrappers for the same clip. Re-reading the items and matching by position gives us
+    # fresh, working handles every time without relying on wrapper equality.
+    clips: dict[int, list[bool | None]] = {}
+    if not hasattr(tl, "GetItemListInTrack"):
+        return {"track_count": track_count, "tracks": tracks, "clips": clips}
+    for i in range(1, track_count + 1):
+        flags: list[bool | None] = []
+        for item in tl.GetItemListInTrack("audio", i) or []:
+            if hasattr(item, "SetClipEnabled"):
+                was = True
+                if hasattr(item, "GetClipEnabled"):
+                    try:
+                        val = item.GetClipEnabled()
+                        was = True if val is None else bool(val)
+                    except Exception:
+                        was = True
+                flags.append(was)
+            else:
+                flags.append(None)
+        clips[i] = flags
+    return {"track_count": track_count, "tracks": tracks, "clips": clips}
+
+
+def _restore_audio_state(tl: Any, snap: dict[str, Any]) -> None:
+    for i, enabled in snap.get("tracks", {}).items():
+        try:
+            tl.SetTrackEnable("audio", i, enabled)
+        except Exception:
+            pass
+    if not hasattr(tl, "GetItemListInTrack"):
+        return
+    for i, flags in snap.get("clips", {}).items():
+        # Fresh handles on every call: handles kept across a render may be stale.
+        for item, was in zip(tl.GetItemListInTrack("audio", i) or [], flags):
+            if was is None or not hasattr(item, "SetClipEnabled"):
+                continue
+            try:
+                item.SetClipEnabled(bool(was))
+            except Exception:
+                pass
+
+
+def _isolate_audio_tracks(tl: Any, snap: dict[str, Any], indices: list[int] | None) -> None:
+    """Only let `indices` audio tracks reach the render (None = restore original mix).
+
+    Disabling a track in the UI is not enough on every Resolve build: audio renders can
+    still include muted tracks (especially when a track is soloed in Fairlight). We
+    therefore disable both the track and all of its clips. Clip handles come from the
+    snapshot instead of being re-fetched, which keeps restore exact.
+    """
+    if indices is None:
+        _restore_audio_state(tl, snap)
+        return
+    allowed = set(indices)
+    for i in range(1, snap["track_count"] + 1):
+        try:
+            tl.SetTrackEnable("audio", i, i in allowed)
+        except Exception:
+            pass
+    if not hasattr(tl, "GetItemListInTrack"):
+        return
+    for i, flags in snap.get("clips", {}).items():
+        # Always re-fetch items here: the same SWIG wrapper stops affecting renders after
+        # its track has been rendered once, while a fresh handle works.
+        for item, was in zip(tl.GetItemListInTrack("audio", i) or [], flags):
+            if was is None or not hasattr(item, "SetClipEnabled"):
+                continue
+            try:
+                item.SetClipEnabled(bool(i in allowed and was))
+            except Exception:
+                pass
+
+
+def _file_fingerprint(path: Path) -> tuple[str, int]:
+    """SHA-256 of the complete file plus the count of non-zero payload bytes."""
+    import hashlib
+
+    h = hashlib.sha256()
+    nonzero = 0
+    with path.open("rb") as f:
+        while chunk := f.read(8 * 1024 * 1024):
+            h.update(chunk)
+            nonzero += len(chunk) - chunk.count(0)
+    return h.hexdigest(), nonzero
+
+
+def _copy_export_file(src: Path, dst: Path) -> None:
+    """Copy export bytes only; never copy macOS metadata/permissions onto an SMB share.
+
+    shutil.copy2() finishes writing the file and then calls copystat() (chmod/utime/xattr).
+    On a macOS-mounted SMB folder created by the Windows server that final step can raise
+    PermissionError even though all bytes were written.  Because it happened for the first
+    file, the remaining stems were never copied and the whole export was reported failed.
+    copyfile() changes only file content and works on that share.
+    """
+    try:
+        shutil.copyfile(src, dst)
+    except OSError as exc:
+        raise RuntimeError(
+            f"写入导出目录失败: {dst.name} ({exc})。请确认共享目录可写、文件未被播放器/预览程序占用后重试。"
+        ) from exc
+
+
+def _assert_stems_distinct(vo: Path | None, me: Path | None) -> None:
+    """Refuse success when Resolve exported the mix twice or produced a silent stem.
+
+    A broken clip-isolation pass can yield either two identical mixes or a noise/silent
+    pair that differs by hash but is unusable.  Both cases must fail loudly instead of
+    overwriting the episode inputs with bad stems.
+    """
+    if not (vo and me and vo.exists() and me.exists()):
+        return
+    vo_digest, vo_signal = _file_fingerprint(vo)
+    me_digest, me_signal = _file_fingerprint(me)
+    if vo_digest == me_digest:
+        raise RuntimeError(
+            "导出的 stem_vo.wav 与 stem_me.wav 内容完全相同：达芬奇没有按轨道隔离音频。"
+            "请确认已更新并重启本机的达芬奇桥接代理；同时检查 Fairlight 中是否有轨道处于 Solo 状态。"
+        )
+    silent = [p.name for p, signal in ((vo, vo_signal), (me, me_signal)) if signal <= 4096]
+    if silent:
+        raise RuntimeError(
+            f"导出的 {' / '.join(silent)} 是静音（没有任何音频信号）：达芬奇轨道隔离失败。"
+            "请确认已更新并重启本机的达芬奇桥接代理，并检查 Fairlight 中是否有 Solo/子混音路由。"
+        )
+
+
+def _render_master_video(
+    project: Any,
+    tl: Any,
+    snap: dict[str, Any],
+    stage_dir: Path,
+    video_codec: str,
+    with_audio: bool,
+    burn_subtitles: bool,
+    native_burn: bool = False,
+) -> tuple[Path, str, bool]:
+    # Resolve 21.2.1 silently ignores ExportSubtitle + BurnIn. 21.2.2.9 fixes native
+    # burn-in (verified locally), but only when SetRenderSettings is accepted. Callers
+    # gate native_burn by version; older builds are burned afterwards by FFmpeg on the
+    # server. Never request both paths, otherwise subtitles would be drawn twice.
+    use_native_burn = bool(burn_subtitles and native_burn)
+    selected_codec = _select_video_format(project, video_codec)
+    _isolate_audio_tracks(tl, snap, None)
+    subtitle_states: dict[int, bool] = {}
+    if use_native_burn and hasattr(tl, "GetTrackCount"):
+        try:
+            sub_count = int(tl.GetTrackCount("subtitle") or 0)
+            for i in range(1, sub_count + 1):
+                try:
+                    was_on = bool(tl.GetIsTrackEnabled("subtitle", i))
+                except Exception:
+                    was_on = True
+                subtitle_states[i] = was_on
+                if not was_on and hasattr(tl, "SetTrackEnable"):
+                    tl.SetTrackEnable("subtitle", i, True)
+        except Exception:
+            subtitle_states = {}
+    settings: dict[str, Any] = {
+        "TargetDir": str(stage_dir),
+        "CustomName": "master_video",
+        "ExportVideo": True,
+        "ExportAudio": bool(with_audio),
+        "ExportSubtitle": False,
+    }
+    if with_audio:
+        settings.update({"AudioCodec": "aac", "AudioSampleRate": 48000})
+    if use_native_burn:
+        settings["ExportSubtitle"] = True
+        settings["SubtitleFormat"] = "BurnIn"
+    try:
+        _render_and_wait(project, settings)
+    finally:
+        for i, was_on in subtitle_states.items():
+            try:
+                tl.SetTrackEnable("subtitle", i, was_on)
+            except Exception:
+                pass
+    vid_src = next((p for p in stage_dir.glob("master_video.*") if p.stat().st_size > 0), None)
+    if not vid_src:
+        raise RuntimeError("达芬奇未生成有效的 master_video 视频文件")
+    return vid_src, selected_codec, use_native_burn
+
+
+def _render_stem(project: Any, tl: Any, snap: dict[str, Any], stage_dir: Path, name: str, tracks: list[int]) -> Path:
+    wav_codec = _select_audio_wav_format(project)
+    _isolate_audio_tracks(tl, snap, tracks)
+    _render_and_wait(
+        project,
+        {
+            "TargetDir": str(stage_dir),
+            "CustomName": name,
+            "ExportVideo": False,
+            "ExportAudio": True,
+            "ExportSubtitle": False,
+            "AudioFormat": "wav",
+            "AudioCodec": wav_codec,
+            "AudioBitDepth": 24,
+            "AudioSampleRate": 48000,
+        },
+    )
+    src = next((p for p in stage_dir.glob(f"{name}.*") if p.stat().st_size > 0), None)
+    if not src:
+        raise RuntimeError(f"达芬奇未生成有效的 {name} 音频文件")
+    if src.suffix.lower() not in (".wav", ".wave"):
+        # Resolve 21.2 silently falls back to an MP4/MOV container with a .wav basename
+        # if AudioFormat was not applied.  Never copy that into inputs as stem_*.wav.
+        raise RuntimeError(
+            f"达芬奇把 {name} 输出成了 {src.suffix} 容器而不是 WAV（音频格式选择失败）。"
+            "请确认本机达芬奇桥接代理已更新到 1.2.0，且达芬奇版本支持 AudioFormat 音频渲染设置。"
+        )
+    return src
 
 
 def _render_and_wait(project: Any, settings_dict: dict[str, Any]) -> None:
     full_settings = {
         "SelectAllFrames": True,
-        "ReplaceExistingFilesInPlace": True,
         **settings_dict,
     }
-    project.SetRenderSettings(full_settings)
+    # Resolve 21.2.2 rejects the whole settings call when the legacy
+    # ReplaceExistingFilesInPlace key is present. Every render here already targets a
+    # fresh staging directory, so that key is unnecessary; leaving it out also keeps
+    # native subtitle burn working on 21.2.2.
+    accepted = project.SetRenderSettings(full_settings)
+    if accepted is False:
+        raise RuntimeError(f"达芬奇拒绝了渲染设置: { {k: v for k, v in settings_dict.items() if k != 'TargetDir'} }")
     job_id = project.AddRenderJob()
     if not job_id:
         raise RuntimeError(f"DaVinci Resolve AddRenderJob failed for {settings_dict.get('CustomName')}")
@@ -463,74 +743,36 @@ def handle_export(server_url: str, payload: dict[str, Any]) -> dict[str, Any]:
     stage_dir = Path(tempfile.gettempdir()) / "publishdeck_resolve_stage" / uuid.uuid4().hex[:8]
     stage_dir.mkdir(parents=True, exist_ok=True)
 
-    track_count = int(tl.GetTrackCount("audio"))
-    orig_states = {i: bool(tl.GetIsTrackEnabled("audio", i)) for i in range(1, track_count + 1)}
-
-    def _enable_only(indices: list[int]) -> None:
-        allowed = set(indices)
-        for i in range(1, track_count + 1):
-            tl.SetTrackEnable("audio", i, i in allowed)
+    video_audio = bool(payload.get("video_audio", False))
+    video_burn_subs = bool(payload.get("video_burn_subs", False))
+    if export_video and video_burn_subs and int(info.get("subtitle_track_count") or 0) <= 0:
+        raise RuntimeError("当前达芬奇时间线没有字幕轨，无法烧录字幕。请先将字幕放到时间线，或取消“母版烧录字幕”。")
+    native_burn = bool(_native_subtitle_burn_supported(str(info.get("resolve_version") or "")))
+    native_subtitle_burned = False
+    if set(vo_tracks) & set(me_tracks):
+        raise RuntimeError(f"同一条音轨不能同时属于人声和音乐音效: {sorted(set(vo_tracks) & set(me_tracks))}")
+    snap = _snapshot_audio_state(tl)
 
     staged_files: dict[str, Path] = {}
     try:
         if export_video:
-            selected_codec = _select_video_format(project, video_codec)
-            print(f"[PublishDeck Resolve Agent] [1/4] 渲染无声母版视频 (master_video.mp4, 编码: {selected_codec})...")
-            _render_and_wait(
-                project,
-                {
-                    "TargetDir": str(stage_dir),
-                    "CustomName": "master_video",
-                    "ExportVideo": True,
-                    "ExportAudio": False,
-                },
+            print(f"[PublishDeck Resolve Agent] [1/4] 渲染母版视频 (声音: {video_audio}, 烧录字幕: {video_burn_subs})...")
+            vid_src, selected_codec, native_subtitle_burned = _render_master_video(
+                project, tl, snap, stage_dir, video_codec, video_audio, video_burn_subs, native_burn=native_burn
             )
-            vid_src = next(stage_dir.glob("master_video.*"), None)
-            if not vid_src or vid_src.stat().st_size == 0:
-                raise RuntimeError("达芬奇未生成有效的 master_video 视频文件")
+            print(f"[PublishDeck Resolve Agent] 母版视频编码: {selected_codec}")
             staged_files["master_video"] = vid_src
 
         if vo_tracks:
-            print(f"[PublishDeck Resolve Agent] [2/4] 渲染人声干声 VO ({vo_tracks}) -> stem_vo.wav...")
-            wav_codec = _select_audio_wav_format(project)
-            _enable_only(vo_tracks)
-            _render_and_wait(
-                project,
-                {
-                    "TargetDir": str(stage_dir),
-                    "CustomName": "stem_vo",
-                    "ExportVideo": False,
-                    "ExportAudio": True,
-                    "AudioCodec": wav_codec,
-                    "AudioBitDepth": 24,
-                    "AudioSampleRate": 48000,
-                },
-            )
-            vo_src = next((p for p in stage_dir.glob("stem_vo.*") if p.stat().st_size > 0), None)
-            if not vo_src:
-                raise RuntimeError("达芬奇未生成有效的 stem_vo 音频文件")
-            staged_files["stem_vo"] = vo_src
+            print(f"[PublishDeck Resolve Agent] [2/4] 渲染人声干声 VO (仅轨道 {vo_tracks}) -> stem_vo.wav...")
+            staged_files["stem_vo"] = _render_stem(project, tl, snap, stage_dir, "stem_vo", vo_tracks)
 
         if me_tracks:
-            print(f"[PublishDeck Resolve Agent] [3/4] 渲染音乐+音效 M&E ({me_tracks}) -> stem_me.wav...")
-            wav_codec = _select_audio_wav_format(project)
-            _enable_only(me_tracks)
-            _render_and_wait(
-                project,
-                {
-                    "TargetDir": str(stage_dir),
-                    "CustomName": "stem_me",
-                    "ExportVideo": False,
-                    "ExportAudio": True,
-                    "AudioCodec": wav_codec,
-                    "AudioBitDepth": 24,
-                    "AudioSampleRate": 48000,
-                },
-            )
-            me_src = next((p for p in stage_dir.glob("stem_me.*") if p.stat().st_size > 0), None)
-            if not me_src:
-                raise RuntimeError("达芬奇未生成有效的 stem_me 音频文件")
-            staged_files["stem_me"] = me_src
+            print(f"[PublishDeck Resolve Agent] [3/4] 渲染音乐+音效 M&E (仅轨道 {me_tracks}) -> stem_me.wav...")
+            staged_files["stem_me"] = _render_stem(project, tl, snap, stage_dir, "stem_me", me_tracks)
+
+        _isolate_audio_tracks(tl, snap, None)
+        _assert_stems_distinct(staged_files.get("stem_vo"), staged_files.get("stem_me"))
 
         if export_srt and info["subtitle_track_count"] > 0:
             srt_stage = stage_dir / "source.srt"
@@ -558,7 +800,7 @@ def handle_export(server_url: str, payload: dict[str, Any]) -> dict[str, Any]:
             }
             for key, src_file in staged_files.items():
                 dst = dest_dir / name_map[key]
-                shutil.copy2(src_file, dst)
+                _copy_export_file(src_file, dst)
                 exported[key] = str(dst)
             tinfo_path = dest_dir / "timeline_info.json"
             prev_exported: dict[str, str] = {}
@@ -568,18 +810,33 @@ def handle_export(server_url: str, payload: dict[str, Any]) -> dict[str, Any]:
                 except Exception:
                     prev_exported = {}
             merged_exported = {**prev_exported, **exported}
-            meta_out = {**info, "vo_tracks": vo_tracks, "me_tracks": me_tracks, "exported": merged_exported}
+            meta_out = {
+                **info,
+                "vo_tracks": vo_tracks,
+                "me_tracks": me_tracks,
+                "video_audio": bool(video_audio and export_video),
+                "video_burn_subs": bool(video_burn_subs and export_video),
+                "native_subtitle_burned": bool(native_subtitle_burned),
+                "exported": merged_exported,
+            }
             tinfo_path.write_text(json.dumps(meta_out, ensure_ascii=False, indent=2), encoding="utf-8")
         else:
             _stream_upload_inputs(server_url, channel_folder, episode_folder, staged_files)
             for key in staged_files:
                 exported[key] = f"uploaded://{channel_folder}/{episode_folder}/{key}"
-            meta_out = {**info, "vo_tracks": vo_tracks, "me_tracks": me_tracks, "exported": exported}
+            meta_out = {
+                **info,
+                "vo_tracks": vo_tracks,
+                "me_tracks": me_tracks,
+                "video_audio": bool(video_audio and export_video),
+                "video_burn_subs": bool(video_burn_subs and export_video),
+                "native_subtitle_burned": bool(native_subtitle_burned),
+                "exported": exported,
+            }
         print("[PublishDeck Resolve Agent] 导出与同步完成！")
         return meta_out
     finally:
-        for i, enabled in orig_states.items():
-            tl.SetTrackEnable("audio", i, enabled)
+        _restore_audio_state(tl, snap)
         shutil.rmtree(stage_dir, ignore_errors=True)
 
 
@@ -668,7 +925,7 @@ def _execute_command(server_url: str, agent_id: str, hostname: str, os_name: str
             try:
                 _post_json(
                     f"{server_url}/api/resolve/agent/heartbeat",
-                    {"agent_id": agent_id, "hostname": hostname, "os_name": os_name},
+                    {"agent_id": agent_id, "hostname": hostname, "os_name": os_name, "agent_version": AGENT_VERSION},
                     timeout=5.0,
                 )
             except Exception:
@@ -715,7 +972,7 @@ def run_agent(server_url: str, agent_id: str | None = None) -> None:
         try:
             resp = _post_json(
                 f"{base}/api/resolve/agent/poll",
-                {"agent_id": aid, "hostname": hostname, "os_name": os_name, "timeout": 20.0},
+                {"agent_id": aid, "hostname": hostname, "os_name": os_name, "timeout": 20.0, "agent_version": AGENT_VERSION},
                 timeout=28.0,
             )
             cmd = resp.get("command")
