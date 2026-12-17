@@ -202,7 +202,7 @@
           </div>
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
-          <button class="btn" onclick="prepareEpisode()">确认并打开本期工作目录</button>
+          <button class="btn" id="btn-st-prepare" onclick="prepareEpisode()">确认并打开本期工作目录</button>
           <div class="preview-path" id="st-path-preview" style="flex:1;">准备中...</div>
           <button class="btn secondary" id="btn-st-rename-ep" style="display:none;padding:6px 10px;font-size:12px;" onclick="renameCurrentStudioEpisode()">✏️ 重命名</button>
           <button class="btn secondary" id="btn-st-del-ep" style="display:none;padding:6px 10px;font-size:12px;color:var(--danger);" onclick="deleteCurrentStudioEpisode()">🗑️ 删除本期</button>
@@ -654,12 +654,12 @@
       const chSel = document.getElementById('st-channel');
       if (saved.channel && Array.from(chSel.options).some(o => o.value === saved.channel)) {
         chSel.value = saved.channel;
-        onChannelChange(false);
+        onChannelChange(false, false);
       }
       const modeSel = document.getElementById('st-mode');
       if (saved.mode && (saved.mode === 'new' || saved.mode === 'existing')) {
         modeSel.value = saved.mode;
-        onModeChange(false);
+        onModeChange(false, false);
       }
       if (saved.ep_new) document.getElementById('st-ep-new').value = saved.ep_new;
       const existSel = document.getElementById('st-ep-exist');
@@ -674,9 +674,11 @@
       if (saved.th_badge) document.getElementById('th-badge').value = saved.th_badge;
       if (saved.th_headline) document.getElementById('th-headline').value = saved.th_headline;
       if (saved.th_subtext) document.getElementById('th-subtext').value = saved.th_subtext;
-      updateEpisodePreview(false);
+      updateEpisodePreview(false, false);
 
-      if (saved.opened && saved.currentEp && saved.currentEp.channel_folder && saved.currentEp.episode_folder) {
+      if (modeSel.value === 'existing') {
+        await inspectSelectedEpisode(false);
+      } else if (saved.opened && saved.currentEp && saved.currentEp.channel_folder && saved.currentEp.episode_folder) {
         const chObj = channelsData.find(c => c.folder_name === saved.currentEp.channel_folder);
         const exists = chObj && (chObj.local_episodes || []).some(e => e.episode === saved.currentEp.episode_folder);
         if (exists) {
@@ -752,7 +754,7 @@
       }).join('') || `<div class="muted">${data.output_root} 下暂无节目</div>`;
     }
 
-    function onChannelChange(shouldSave = true) {
+    function onChannelChange(shouldSave = true, autoInspect = true) {
       const chFolder = document.getElementById('st-channel').value;
       const ch = channelsData.find(c => c.folder_name === chFolder);
       const existSel = document.getElementById('st-ep-exist');
@@ -764,7 +766,6 @@
         const localList = ch.local_episodes || [];
         const syncedFolders = new Set(syncedList.map(e => normFolder(e.episode_folder)));
         const syncedVids = new Set(syncedList.map(e => e.video_id).filter(Boolean));
-        const localFolders = new Set(localList.map(e => normFolder(e.episode)));
 
         for (const e of localList) {
           const nf = normFolder(e.episode);
@@ -780,26 +781,78 @@
         }
         for (const e of syncedList) {
           const nf = normFolder(e.episode_folder);
-          const hasLocal = localFolders.has(nf) || (e.video_id && localList.some(l => normFolder(l.episode).includes(`_${e.video_id}_`)));
-          const prefix = hasLocal ? '[YT · 本地已有]' : '[YT]';
-          items.push({ folder: nf, label: `${prefix} ${e.title} (${e.video_id})`, vid: e.video_id });
+          const matchedLocal = localList.find(l => normFolder(l.episode) === nf)
+            || (e.video_id ? localList.find(l => normFolder(l.episode).includes(`_${e.video_id}_`)) : null);
+          const prefix = matchedLocal ? '[YT · 本地已有]' : '[YT]';
+          items.push({ folder: matchedLocal ? matchedLocal.episode : nf, label: `${prefix} ${e.title} (${e.video_id})`, vid: e.video_id });
         }
       }
       existSel.innerHTML = items.length
         ? items.map(i => `<option value="${escAttr(i.folder)}" data-vid="${escAttr(i.vid)}">${escAttr(i.label)}</option>`).join('')
         : '<option value="">该频道暂无已有节目</option>';
       if (prevExist && Array.from(existSel.options).some(o => o.value === prevExist)) existSel.value = prevExist;
-      updateEpisodePreview(shouldSave);
+      updateEpisodePreview(shouldSave, autoInspect);
     }
 
-    function onModeChange(shouldSave = true) {
+    function onModeChange(shouldSave = true, autoInspect = true) {
       const m = document.getElementById('st-mode').value;
       document.getElementById('ep-new-wrap').style.display = m === 'new' ? 'block' : 'none';
       document.getElementById('ep-exist-wrap').style.display = m === 'existing' ? 'block' : 'none';
-      updateEpisodePreview(shouldSave);
+      const prepBtn = document.getElementById('btn-st-prepare');
+      if (prepBtn) prepBtn.style.display = m === 'new' ? 'inline-block' : 'none';
+      if (m === 'new') {
+        const typedEp = document.getElementById('st-ep-new').value.trim() || 'EP001';
+        if (currentEp.episode_folder && currentEp.episode_folder !== typedEp) {
+          currentEp = { channel_folder: '', episode_folder: '' };
+          document.getElementById('btn-st-rename-ep').style.display = 'none';
+          document.getElementById('btn-st-del-ep').style.display = 'none';
+          document.getElementById('inputs-checklist').innerHTML = '';
+          renderTargetCheckboxes();
+        }
+      }
+      updateEpisodePreview(shouldSave, autoInspect);
     }
 
-    function updateEpisodePreview(shouldSave = true) {
+    let inspectSeq = 0;
+
+    async function inspectSelectedEpisode(shouldSave = true) {
+      if (document.getElementById('st-mode').value !== 'existing') return;
+      const ch = document.getElementById('st-channel').value;
+      const ep = document.getElementById('st-ep-exist').value;
+      currentEp = { channel_folder: '', episode_folder: '' };
+      if (!ch || !ep) {
+        document.getElementById('inputs-checklist').innerHTML = '';
+        document.getElementById('btn-st-rename-ep').style.display = 'none';
+        document.getElementById('btn-st-del-ep').style.display = 'none';
+        renderTargetCheckboxes();
+        return;
+      }
+      const seq = ++inspectSeq;
+      try {
+        const res = await fetch(`/api/episodes/inspect?channel_folder=${encodeURIComponent(ch)}&episode_folder=${encodeURIComponent(ep)}`);
+        if (seq !== inspectSeq || !res.ok) return;
+        const d = await res.json();
+        renderChecklist(d.inputs);
+        if (d.exists) {
+          currentEp = { channel_folder: ch, episode_folder: d.episode_folder };
+          document.getElementById('st-path-preview').textContent = d.episode_dir;
+          document.getElementById('btn-st-rename-ep').style.display = 'inline-block';
+          document.getElementById('btn-st-del-ep').style.display = 'inline-block';
+          renderTargetCheckboxes(d.lang_status);
+          fillFormFromData(d, true);
+          if (shouldSave) saveStudioState({ opened: true, currentEp });
+        } else {
+          document.getElementById('st-path-preview').textContent = `${d.episode_dir}（尚未创建，拉取/上传素材时自动建立）`;
+          document.getElementById('btn-st-rename-ep').style.display = 'none';
+          document.getElementById('btn-st-del-ep').style.display = 'none';
+          renderTargetCheckboxes();
+          fillFormFromData(d, true);
+          if (shouldSave) saveStudioState({ opened: false, currentEp: null });
+        }
+      } catch (e) {}
+    }
+
+    function updateEpisodePreview(shouldSave = true, autoInspect = true) {
       const ch = document.getElementById('st-channel').value || 'DemoChannel';
       const m = document.getElementById('st-mode').value;
       let ep = document.getElementById('st-ep-new').value.trim() || 'EP001';
@@ -812,7 +865,11 @@
       }
       document.getElementById('yt-pull-vid').value = vid;
       document.getElementById('st-path-preview').textContent = `${cfg.output_root}\\${ch}\\${ep}\\`;
-      if (shouldSave) saveStudioState();
+      if (m === 'existing' && autoInspect) {
+        inspectSelectedEpisode(shouldSave);
+      } else if (shouldSave) {
+        saveStudioState();
+      }
     }
 
     function renderChecklist(inputs) {
@@ -830,17 +887,26 @@
       ).join('');
     }
 
-    function fillFormFromData(d) {
+    function fillFormFromData(d, resetIfMissing = false) {
       if (d.source_meta) {
         document.getElementById('meta-title').value = d.source_meta.title || '';
         document.getElementById('meta-tags').value = (d.source_meta.tags || []).join(', ');
         document.getElementById('meta-desc').value = d.source_meta.description || '';
         document.getElementById('meta-details').open = true;
+      } else if (resetIfMissing) {
+        document.getElementById('meta-title').value = '';
+        document.getElementById('meta-tags').value = '';
+        document.getElementById('meta-desc').value = '';
+        document.getElementById('meta-details').open = false;
       }
       if (d.thumb_copy) {
         document.getElementById('th-badge').value = d.thumb_copy.badge || '';
         document.getElementById('th-headline').value = d.thumb_copy.headline || '';
         document.getElementById('th-subtext').value = d.thumb_copy.subtext || '';
+      } else if (resetIfMissing) {
+        document.getElementById('th-badge').value = '';
+        document.getElementById('th-headline').value = '';
+        document.getElementById('th-subtext').value = '';
       }
     }
 
@@ -888,7 +954,11 @@
       const existSel = document.getElementById('st-ep-exist');
       if (Array.from(existSel.options).some(o => o.value === d.new_episode)) existSel.value = d.new_episode;
       saveStudioState({ opened: true, currentEp });
-      await prepareEpisode();
+      if (document.getElementById('st-mode').value === 'existing') {
+        await inspectSelectedEpisode(true);
+      } else {
+        await prepareEpisode();
+      }
     }
 
     async function deleteCurrentStudioEpisode() {

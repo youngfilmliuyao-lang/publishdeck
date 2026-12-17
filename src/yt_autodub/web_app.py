@@ -795,6 +795,26 @@ def create_app(
             **_read_episode_form_data(ep_dir / "inputs"),
         }
 
+    @app.get("/api/episodes/inspect")
+    def api_inspect_episode(channel_folder: str, episode_folder: str) -> dict[str, Any]:
+        if not channel_folder.strip() or not episode_folder.strip():
+            raise HTTPException(status_code=400, detail="channel_folder and episode_folder are required")
+        settings = load_settings(s_path)
+        try:
+            ep_dir = resolve_episode_dir(settings.paths.output_root, channel_folder, episode_folder)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        exists = ep_dir.is_dir()
+        inputs_dir = ep_dir / "inputs"
+        return {
+            "exists": exists,
+            "episode_dir": str(ep_dir),
+            "episode_folder": ep_dir.name,
+            "inputs": _inputs_checklist(inputs_dir),
+            "lang_status": inspect_episode_language_status(ep_dir) if exists else {},
+            **(_read_episode_form_data(inputs_dir) if exists else {"source_meta": None, "thumb_copy": None}),
+        }
+
     def _ensure_no_active_job(channel_folder: str, episode_folder: str) -> None:
         ch_clean = sanitize_segment(channel_folder)
         ep_clean = sanitize_segment(episode_folder)

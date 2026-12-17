@@ -963,3 +963,41 @@ def test_smart_incremental_detects_changed_inputs(tmp_path: Path, monkeypatch: p
     Image.new("RGB", (640, 360), (200, 50, 10)).save(thumb_p, format="JPEG")
     execute_episode_pipeline(spec_me, s, langs)
     assert counts == {"srt": 1, "dub": 1, "align": 1, "mix": 2, "thumb": 2}
+
+
+def test_episode_inspect_readonly_endpoint(tmp_path: Path) -> None:
+    settings_file = tmp_path / "settings.yaml"
+    s = load_settings("config/settings.yaml")
+    out_root = tmp_path / "nas"
+    s.paths.output_root = str(out_root)
+    save_settings(s, settings_file)
+
+    app = create_app(settings_path=settings_file, languages_path="config/languages.yaml")
+    client = TestClient(app)
+
+    # 1. Non-existent episode -> returns exists=False and does NOT create directory on disk
+    r1 = client.get("/api/episodes/inspect", params={"channel_folder": "ChanA", "episode_folder": "GhostEp"})
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert d1["exists"] is False
+    assert all(v is False for v in d1["inputs"].values())
+    assert d1["lang_status"] == {}
+    assert not (out_root / "ChanA" / "GhostEp").exists()
+
+    # 2. Existing episode -> returns inputs checklist, lang_status, and source_meta
+    ep_dir = out_root / "ChanA" / "RealEp"
+    (ep_dir / "inputs").mkdir(parents=True)
+    (ep_dir / "inputs" / "source.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n", encoding="utf-8")
+    (ep_dir / "inputs" / "source_meta.json").write_text('{"title": "Real Title", "tags": ["a"], "description": "desc"}', encoding="utf-8")
+    (ep_dir / "en").mkdir()
+    (ep_dir / "en" / "final_en.mp4").write_bytes(b"mp4")
+    (ep_dir / "en" / "final_en.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n", encoding="utf-8")
+
+    r2 = client.get("/api/episodes/inspect", params={"channel_folder": "ChanA", "episode_folder": "RealEp"})
+    assert r2.status_code == 200
+    d2 = r2.json()
+    assert d2["exists"] is True
+    assert d2["inputs"]["source_srt"] is True
+    assert d2["inputs"]["master_video"] is False
+    assert d2["lang_status"]["en"]["completed"] is True
+    assert d2["source_meta"]["title"] == "Real Title"
